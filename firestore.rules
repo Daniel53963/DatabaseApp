@@ -1,0 +1,24 @@
+rules_version = '2';
+
+// Datrix Firestore rules: DENY EVERYTHING from client apps.
+//
+// All reads and writes go through the Datrix API, which uses the Firebase Admin SDK
+// (the Admin SDK is not restricted by these rules). The API performs the real checks:
+// sign-in, organization membership, role permissions and audit logging.
+//
+// Why so strict? A mobile or web app can be tampered with. If clients could talk to
+// Firestore directly, one mistake in a rule could expose every organization's data.
+// With deny-all, even a leaked Firebase web config gives an attacker nothing.
+//
+// If you later add realtime listeners from the app, open reads narrowly, e.g.:
+//   match /organizations/{orgId}/records/{id} {
+//     allow read: if request.auth != null && request.auth.token.orgId == orgId;
+//   }
+// and keep every write denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
