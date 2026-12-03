@@ -1,14 +1,28 @@
-const express = require('express');
-const { authenticate, tenant, requirePermission } = require('../middleware/access');
+const { randomUUID } = require('node:crypto');
 
-module.exports = function auditRoutes({ store, auth }) {
-  const router = express.Router();
-
-  router.get('/audit-logs', authenticate(auth), tenant(store), requirePermission('audit.read'), async (req, res) => {
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
-    const entries = await store.list(`organizations/${req.ctx.orgId}/auditLogs`, { orderBy: ['at', 'desc'], limit });
-    res.json({ entries });
+// Writes one audit entry inside the same transaction as the change it describes,
+// so a change can never exist without its audit trail. Never put secrets in `meta`.
+function writeAudit(tx, orgId, { actorUid, action, targetType, targetId, meta }) {
+  const id = randomUUID();
+  tx.set(`organizations/${orgId}/auditLogs/${id}`, {
+    at: new Date().toISOString(),
+    actorUid,
+    action,
+    targetType: targetType || null,
+    targetId: targetId || null,
+    meta: meta || {},
   });
+}
 
-  return router;
-};
+function writePlatformAudit(tx, { actorUid, action, targetId, meta }) {
+  const id = randomUUID();
+  tx.set(`platformAuditLogs/${id}`, {
+    at: new Date().toISOString(),
+    actorUid,
+    action,
+    targetId: targetId || null,
+    meta: meta || {},
+  });
+}
+
+module.exports = { writeAudit, writePlatformAudit };

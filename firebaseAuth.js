@@ -1,9 +1,10 @@
 // Real identity provider: Firebase Authentication through the Admin SDK.
+// `auth` is the object returned by getAuth(app) from 'firebase-admin/auth'.
 const { AppError } = require('../errors');
 
 class FirebaseAuth {
-  constructor(admin) {
-    this.auth = admin.auth();
+  constructor(auth) {
+    this.auth = auth;
   }
 
   async verifyIdToken(token) {
