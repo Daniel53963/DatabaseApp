@@ -31,6 +31,7 @@ const app = createApp({
   store: new FirestoreStore(db),
   auth: new FirebaseAuth(getAuth(firebaseApp)),
   config: {
+    webApiKey: process.env.FIREBASE_WEB_API_KEY || '',
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   },
 });
