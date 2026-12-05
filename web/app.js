@@ -1,0 +1,738 @@
+/* Datrix web app. Plain JavaScript, no build step.
+   Security notes:
+   - Text from users or the server is only ever inserted with textContent (see h()), never innerHTML.
+   - The page's content-security policy (set by the API) blocks inline and third-party scripts.
+   - The sign-in token is kept in localStorage; it is short-lived and refreshed automatically. */
+(() => {
+  'use strict';
+
+  const CFG = window.DATRIX_CONFIG || {};
+  const API = `${CFG.apiBase || ''}/api/v1`;
+  const IDP = 'https://identitytoolkit.googleapis.com/v1/accounts';
+  const STS = 'https://securetoken.googleapis.com/v1/token';
+  const root = document.getElementById('app');
+
+  // ---------- small helpers ----------
+  const LS = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } },
+    del(k) { try { localStorage.removeItem(k); } catch { /* storage blocked */ } },
+  };
+
+  // Builds a DOM element. Strings become text nodes, so nothing is ever parsed as HTML.
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const kid of kids.flat(Infinity)) {
+      if (kid === null || kid === undefined || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+
+  const ICONS = {
+    home: ['M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'],
+    users: ['M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20', 'M10 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M20 20v-1.5a3.5 3.5 0 0 0-2.5-3.3', 'M15.5 4.7a3.5 3.5 0 0 1 0 6.6'],
+    folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
+    clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
+    menu: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+  };
+  function icon(name) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of ICONS[name]) {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.append(p);
+    }
+    return svg;
+  }
+
+  let toastTimer;
+  function toast(message, bad) {
+    const el = document.getElementById('toast');
+    el.textContent = message;
+    el.className = `toast show${bad ? ' bad' : ''}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = 'toast'; }, 3200);
+  }
+
+  function initials(name) {
+    const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+    return ((parts[0]?.[0] || '?') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  }
+  function hue(text) {
+    let n = 0;
+    for (const c of String(text)) n = (n * 31 + c.codePointAt(0)) >>> 0;
+    return `h${n % 8}`;
+  }
+  function timeAgo(iso) {
+    const secs = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+    if (secs < 60) return 'just now';
+    if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+    if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`;
+    if (secs < 7 * 86400) return `${Math.floor(secs / 86400)} d ago`;
+    return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  // ---------- catalogs (labels only; the server enforces everything) ----------
+  const ORG_TYPES = [
+    ['school', 'School'], ['hospital', 'Hospital'], ['shop', 'Shop'], ['company', 'Company'],
+    ['hotel', 'Hotel'], ['church', 'Church'], ['ngo', 'NGO'], ['other', 'Other'],
+  ];
+  const typeLabel = (t) => (ORG_TYPES.find(([id]) => id === t) || [, 'Organization'])[1];
+  const PERMS = [
+    ['organization.read', 'See organization details'],
+    ['organization.manage', 'Rename the organization'],
+    ['members.read', 'See members'],
+    ['members.manage', 'Add members and change their role or status'],
+    ['roles.read', 'See roles'],
+    ['roles.manage', 'Create and edit custom roles'],
+    ['modules.read', 'See modules'],
+    ['modules.manage', 'Switch modules on or off'],
+    ['audit.read', 'See the activity log'],
+    ['records.read', 'View records inside modules'],
+    ['records.write', 'Add and edit records inside modules'],
+  ];
+  const BUILTIN_ROLES = [
+    { id: 'org_admin', name: 'Organization Admin', builtIn: true },
+    { id: 'manager', name: 'Manager', builtIn: true },
+    { id: 'staff', name: 'Staff', builtIn: true },
+    { id: 'viewer', name: 'Viewer', builtIn: true },
+  ];
+  const AUTH_ERRORS = {
+    EMAIL_EXISTS: 'This email already has an account. Try signing in instead.',
+    INVALID_LOGIN_CREDENTIALS: 'The email or password is not correct.',
+    INVALID_PASSWORD: 'The email or password is not correct.',
+    EMAIL_NOT_FOUND: 'The email or password is not correct.',
+    WEAK_PASSWORD: 'Use a password with at least 8 characters.',
+    INVALID_EMAIL: 'Enter a valid email address.',
+    MISSING_EMAIL: 'Enter your email address.',
+    MISSING_PASSWORD: 'Enter your password.',
+    USER_DISABLED: 'This account has been disabled.',
+    TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many attempts. Wait a few minutes and try again.',
+    OPERATION_NOT_ALLOWED: 'Email sign-in is not switched on in Firebase yet.',
+  };
+
+  // ---------- session and network ----------
+  let session = LS.get('datrix.session');
+  const state = { me: null };
+  let navSeq = 0;
+
+  class ApiError extends Error {
+    constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+  }
+
+  function wakeBanner(on) { document.getElementById('wake').hidden = !on; }
+
+  async function request(url, options) {
+    const slow = setTimeout(() => wakeBanner(true), 3500);
+    const abort = new AbortController();
+    const hard = setTimeout(() => abort.abort(), 90000);
+    try {
+      return await fetch(url, { ...options, signal: abort.signal });
+    } catch {
+      throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check your internet connection and try again.');
+    } finally {
+      clearTimeout(slow);
+      clearTimeout(hard);
+      wakeBanner(false);
+    }
+  }
+
+  async function idp(action, body) {
+    const res = await request(`${IDP}:${action}?key=${encodeURIComponent(CFG.apiKey)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const raw = String(data?.error?.message || '');
+      const key = raw.split(/[\s:]/)[0];
+      let message = AUTH_ERRORS[key];
+      if (!message && /API key/i.test(raw)) message = 'The Firebase web key is missing or wrong. Check FIREBASE_WEB_API_KEY on the server.';
+      throw new ApiError(res.status, key || 'AUTH', message || 'Sign-in failed. Please try again.');
+    }
+    return data;
+  }
+
+  function saveSession(data) {
+    session = {
+      idToken: data.idToken || data.id_token,
+      refreshToken: data.refreshToken || data.refresh_token,
+      expiresAt: Date.now() + (Number(data.expiresIn || data.expires_in) || 3600) * 1000,
+      email: data.email || session?.email || '',
+    };
+    LS.set('datrix.session', session);
+  }
+
+  async function getToken() {
+    if (!session) throw new ApiError(401, 'NO_SESSION', 'Please sign in.');
+    if (Date.now() < session.expiresAt - 60000) return session.idToken;
+    const res = await request(`${STS}?key=${encodeURIComponent(CFG.apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refreshToken }),
+    });
+    if (!res.ok) { signOut('Your session ended. Please sign in again.'); throw new ApiError(401, 'NO_SESSION', 'Session ended.'); }
+    saveSession(await res.json());
+    return session.idToken;
+  }
+
+  async function api(method, path, body) {
+    const token = await getToken();
+    const res = await request(`${API}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401) { signOut('Your session ended. Please sign in again.'); }
+      const e = data?.error || {};
+      throw new ApiError(res.status, e.code || 'ERROR', e.message || 'Something went wrong. Please try again.');
+    }
+    return data;
+  }
+
+  async function loadMe() { state.me = await api('GET', '/me'); }
+
+  function signOut(notice) {
+    session = null;
+    state.me = null;
+    LS.del('datrix.session');
+    navSeq++;
+    location.hash = '';
+    renderAuth('signin', notice);
+  }
+
+  const can = (perm) => !!state.me?.permissions?.includes(perm);
+
+  // ---------- bottom sheets ----------
+  function openSheet(title, build) {
+    const previous = document.activeElement;
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      scrim.remove();
+      previous?.focus?.();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const panel = h('div', { class: 'panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'panel-head' },
+        h('h2', null, title),
+        h('button', { class: 'x', type: 'button', 'aria-label': 'Close', onclick: close }, '×')),
+      build(close));
+    const scrim = h('div', { class: 'scrim', onclick: (e) => { if (e.target === scrim) close(); } }, panel);
+    document.body.append(scrim);
+    document.addEventListener('keydown', onKey);
+    (panel.querySelector('input, select, button.btn') || panel.querySelector('.x')).focus();
+    return close;
+  }
+
+  function confirmSheet({ title, message, action, danger, onConfirm }) {
+    return openSheet(title, (close) => {
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const go = h('button', { class: `btn block${danger ? ' danger' : ''}`, type: 'button' }, action);
+      go.addEventListener('click', async () => {
+        go.disabled = true;
+        try { await onConfirm(); close(); } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
+      });
+      return h('div', null, h('p', { class: 'muted' }, message), h('div', { class: 'stack' }, err, go,
+        h('button', { class: 'btn outline block', type: 'button', onclick: close }, 'Cancel')));
+    });
+  }
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); toast('Copied'); return; } catch { /* fall through */ }
+    const t = h('textarea', { 'aria-hidden': 'true' });
+    t.value = text;
+    document.body.append(t);
+    t.select();
+    try { document.execCommand('copy'); toast('Copied'); } catch { toast('Press and hold the link to copy it', true); }
+    t.remove();
+  }
+
+  // ---------- signed-out screens ----------
+  function renderAuth(mode, notice) {
+    const signup = mode === 'signup';
+    const reset = mode === 'reset';
+    const email = h('input', { class: 'input', type: 'email', autocomplete: 'email', inputmode: 'email', required: true, autocapitalize: 'none' });
+    const password = h('input', { class: 'input', type: 'password', autocomplete: signup ? 'new-password' : 'current-password', required: !reset, minlength: signup ? '8' : null });
+    const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+    const info = h('div', { class: 'notice', hidden: !notice }, notice || '');
+    const submit = h('button', { class: 'btn block', type: 'submit' }, reset ? 'Send reset email' : signup ? 'Create account' : 'Sign in');
+    const reveal = h('button', { class: 'reveal', type: 'button', 'aria-label': 'Show password' }, 'Show');
+    reveal.addEventListener('click', () => {
+      const show = password.type === 'password';
+      password.type = show ? 'text' : 'password';
+      reveal.textContent = show ? 'Hide' : 'Show';
+    });
+
+    const form = h('form', { novalidate: true },
+      info, err,
+      h('label', { class: 'field' }, h('span', null, 'Email'), email),
+      reset ? null : h('label', { class: 'field' }, h('span', null, 'Password'),
+        h('div', { class: 'password-wrap' }, password, reveal),
+        signup ? h('small', null, 'At least 8 characters.') : null),
+      h('div', { class: 'stack' }, submit));
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const mail = email.value.trim();
+      if (!mail || (!reset && !password.value)) { err.textContent = 'Enter your email and password.'; err.hidden = false; return; }
+      if (signup && password.value.length < 8) { err.textContent = AUTH_ERRORS.WEAK_PASSWORD; err.hidden = false; return; }
+      submit.disabled = true;
+      try {
+        if (reset) {
+          await idp('sendOobCode', { requestType: 'PASSWORD_RESET', email: mail });
+          toast('If that email has an account, a reset link is on its way.');
+          renderAuth('signin');
+          return;
+        }
+        const data = await idp(signup ? 'signUp' : 'signInWithPassword', { email: mail, password: password.value, returnSecureToken: true });
+        saveSession({ ...data, email: mail });
+        await start();
+      } catch (ex) {
+        err.textContent = ex.message; err.hidden = false; submit.disabled = false;
+      }
+    });
+
+    const heading = reset ? 'Reset your password' : signup ? 'Create your account' : 'Welcome back';
+    const lede = reset ? 'We will email you a link to choose a new password.'
+      : signup ? 'Next you will set up your organization.' : 'Sign in to manage your organization.';
+    root.replaceChildren(
+      h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix'),
+        h('p', null, 'People, roles and records for your whole organization.')),
+      h('div', { class: 'auth-sheet' },
+        h('h1', null, heading), h('p', { class: 'lede' }, lede),
+        !CFG.apiKey ? h('div', { class: 'form-error' }, 'This server has no Firebase web key yet. Set FIREBASE_WEB_API_KEY and redeploy.') : null,
+        form,
+        h('div', { class: 'stack' },
+          reset ? h('button', { class: 'btn quiet', type: 'button', onclick: () => renderAuth('signin') }, 'Back to sign in') : [
+            h('button', { class: 'btn quiet', type: 'button', onclick: () => renderAuth(signup ? 'signin' : 'signup') },
+              signup ? 'I already have an account' : 'Create a new account'),
+            signup ? null : h('button', { class: 'btn quiet', type: 'button', onclick: () => renderAuth('reset') }, 'Forgot your password?'),
+          ])));
+    email.focus();
+  }
+
+  function renderCreateOrg() {
+    let kind = '';
+    const name = h('input', { class: 'input', required: true, maxlength: '100', autocomplete: 'organization' });
+    const you = h('input', { class: 'input', required: true, maxlength: '100', autocomplete: 'name' });
+    const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+    const submit = h('button', { class: 'btn block', type: 'submit' }, 'Create organization');
+    const buttons = ORG_TYPES.map(([id, label]) => {
+      const b = h('button', { class: 'choice', type: 'button', 'aria-pressed': 'false' }, label);
+      b.addEventListener('click', () => {
+        kind = id;
+        buttons.forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      });
+      return b;
+    });
+    const form = h('form', { novalidate: true }, err,
+      h('label', { class: 'field' }, h('span', null, 'Organization name'), name),
+      h('div', { class: 'field' }, h('span', null, 'What kind of organization is it?'), h('div', { class: 'choices' }, buttons)),
+      h('label', { class: 'field' }, h('span', null, 'Your name'), you),
+      h('div', { class: 'stack' }, submit));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      if (name.value.trim().length < 2 || !kind || !you.value.trim()) {
+        err.textContent = 'Enter the organization name, choose a type, and enter your name.'; err.hidden = false; return;
+      }
+      submit.disabled = true;
+      try {
+        await api('POST', '/organizations', { name: name.value.trim(), type: kind, adminName: you.value.trim() });
+        await loadMe();
+        route();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; submit.disabled = false; }
+    });
+    root.replaceChildren(
+      h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix'), h('p', null, 'One last step.')),
+      h('div', { class: 'auth-sheet' }, h('h1', null, 'Set up your organization'),
+        h('p', { class: 'lede' }, 'You will be its first administrator. You can add your team afterwards.'),
+        form, h('div', { class: 'stack' }, h('button', { class: 'btn quiet', type: 'button', onclick: () => signOut() }, 'Sign out'))));
+    name.focus();
+  }
+
+  function renderBlocked(kind) {
+    const suspended = kind === 'org_suspended';
+    root.replaceChildren(
+      h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix')),
+      h('div', { class: 'auth-sheet' },
+        h('h1', null, suspended ? 'This organization is suspended' : 'Your account is deactivated'),
+        h('p', { class: 'lede' }, suspended
+          ? 'Access is paused. Contact Datrix support to find out why.'
+          : 'Ask your organization administrator to reactivate your account.'),
+        h('div', { class: 'stack' },
+          h('button', { class: 'btn block', type: 'button', onclick: async () => { try { await loadMe(); route(); } catch (e) { toast(e.message, true); } } }, 'Check again'),
+          h('button', { class: 'btn quiet', type: 'button', onclick: () => signOut() }, 'Sign out'))));
+  }
+
+  // ---------- signed-in frame ----------
+  const TABS = [
+    ['home', 'Home', 'home', () => true],
+    ['members', 'Members', 'users', () => can('members.read')],
+    ['modules', 'Modules', 'folder', () => can('modules.read')],
+    ['activity', 'Activity', 'clock', () => can('audit.read')],
+    ['more', 'More', 'menu', () => true],
+  ];
+  const currentTab = () => {
+    const id = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];
+    const tab = TABS.find(([t, , , ok]) => t === id && ok());
+    return tab ? tab[0] : (id === 'roles' && can('roles.read') ? 'roles' : 'home');
+  };
+
+  function renderApp() {
+    const seq = ++navSeq;
+    const tab = currentTab();
+    const main = h('main', { class: 'page', id: 'main', tabindex: '-1' });
+    const nav = h('nav', { class: 'tabs', 'aria-label': 'Main' },
+      TABS.filter(([, , , ok]) => ok()).map(([id, label, ic]) =>
+        h('a', { class: 'tab', href: `#/${id}`, 'aria-current': (tab === id || (tab === 'roles' && id === 'more')) ? 'page' : null }, icon(ic), label)));
+    root.replaceChildren(main, nav);
+    VIEWS[tab](main, seq).catch((err) => {
+      if (seq !== navSeq) return;
+      if (['MEMBER_INACTIVE', 'ORG_SUSPENDED', 'NO_ORGANIZATION'].includes(err.code)) { loadMe().then(route).catch(() => {}); return; }
+      main.replaceChildren(h('div', { class: 'empty-state' }, h('strong', null, 'Could not load this screen'), err.message,
+        h('div', null, h('button', { class: 'btn', type: 'button', onclick: renderApp }, 'Try again'))));
+    });
+  }
+
+  const alive = (seq) => seq === navSeq;
+  const skeleton = () => [1, 2, 3].map(() => h('div', { class: 'skeleton' }));
+  const pageHead = (title, action) => h('div', { class: 'page-head' },
+    h('div', null, h('div', { class: 'org' }, state.me.organization.name), h('h1', null, title)), action || null);
+
+  // ---------- Home ----------
+  async function viewHome(main, seq) {
+    const { organization, member } = state.me;
+    const roleName = member.roleId === 'org_admin' ? 'Organization Admin' : member.roleId.startsWith('custom_') ? 'Custom role' : (BUILTIN_ROLES.find((r) => r.id === member.roleId)?.name || member.roleId);
+    const count = h('span', { class: 'fact', hidden: true });
+    const folders = h('div', { class: 'section' }, h('h2', null, 'Folders'), ...skeleton());
+    main.replaceChildren(
+      h('div', { class: 'hero' },
+        h('div', { class: 'kind' }, typeLabel(organization.type)),
+        h('h1', null, organization.name),
+        h('div', { class: 'facts' }, h('span', { class: 'fact' }, `Hello, ${member.displayName}`), h('span', { class: 'fact' }, roleName), count)),
+      h('div', { class: 'home-sheet' }, folders));
+
+    if (can('members.read')) {
+      api('GET', '/members?limit=100').then((r) => {
+        if (!alive(seq)) return;
+        const n = r.members.length;
+        count.textContent = `${n >= 100 ? '100+' : n} member${n === 1 ? '' : 's'}`;
+        count.hidden = false;
+      }).catch(() => {});
+    }
+
+    let catalog = [];
+    if (can('modules.read')) catalog = (await api('GET', '/modules')).modules;
+    if (!alive(seq)) return;
+    const enabled = catalog.filter((m) => m.enabled);
+    const suggested = catalog.filter((m) => !m.enabled && m.suggestedFor.includes(organization.type));
+    const shown = [...enabled, ...suggested];
+    folders.replaceChildren(h('h2', null, 'Folders'),
+      shown.length
+        ? h('div', { class: 'folders' }, shown.map((m) => {
+          const b = h('button', { class: `folder m-${m.id}${m.enabled ? '' : ' empty'}`, type: 'button' },
+            h('strong', null, m.name), h('span', null, m.description), m.enabled ? null : h('em', null, can('modules.manage') ? 'Tap to switch on' : 'Not switched on'));
+          b.addEventListener('click', () => (m.enabled ? comingSoon(m) : can('modules.manage') ? switchOnSheet(m) : toast('Ask an administrator to switch this on.', true)));
+          return b;
+        }))
+        : h('div', { class: 'empty-state' }, h('strong', null, 'No folders yet'),
+          'Folders are the modules your organization uses, like students, stock or bookings.',
+          can('modules.read') ? h('div', null, h('a', { class: 'btn', href: '#/modules' }, 'Choose modules')) : null));
+  }
+
+  function comingSoon(m) {
+    openSheet(m.name, (close) => h('div', null,
+      h('p', { class: 'muted' }, `${m.name} is switched on. Its record screens are the next part of Datrix to be built, so there is nothing to open here yet.`),
+      h('div', { class: 'stack' }, h('button', { class: 'btn block', type: 'button', onclick: close }, 'Got it'))));
+  }
+
+  function switchOnSheet(m) {
+    confirmSheet({
+      title: `Switch on ${m.name}?`, message: `${m.description}. You can switch it off any time in Modules.`, action: 'Switch on',
+      onConfirm: async () => { await api('PUT', `/modules/${m.id}`, { enabled: true }); await loadMe(); toast(`${m.name} switched on`); renderApp(); },
+    });
+  }
+
+  // ---------- Members ----------
+  async function loadRoles() {
+    try { return (await api('GET', '/roles')).roles; } catch { return BUILTIN_ROLES; }
+  }
+  const assignable = (role) => !role.permissions || role.permissions.every((p) => state.me.permissions.includes(p));
+
+  async function viewMembers(main, seq) {
+    main.replaceChildren(pageHead('Members'), ...skeleton());
+    const [{ members }, roles] = await Promise.all([api('GET', '/members?limit=100'), loadRoles()]);
+    if (!alive(seq)) return;
+    const roleName = (id) => roles.find((r) => r.id === id)?.name || 'Unknown role';
+    const invite = can('members.manage') ? h('button', { class: 'btn small', type: 'button', onclick: () => inviteSheet(roles) }, 'Add member') : null;
+    main.replaceChildren(pageHead('Members', invite),
+      h('ul', { class: 'list' }, members.map((m) => {
+        const row = [
+          h('span', { class: `avatar ${hue(m.email)}`, 'aria-hidden': 'true' }, initials(m.displayName)),
+          h('span', { class: 'grow' }, h('div', { class: 't' }, m.displayName), h('div', { class: 's' }, m.email)),
+          m.status === 'active' ? h('span', { class: 'chip' }, roleName(m.roleId)) : h('span', { class: 'chip muted' }, 'Deactivated'),
+        ];
+        const editable = can('members.manage') && m.uid !== state.me.uid;
+        return h('li', null, editable
+          ? h('button', { class: `item${m.status === 'active' ? '' : ' off'}`, type: 'button', onclick: () => memberSheet(m, roles) }, row)
+          : h('div', { class: `item${m.status === 'active' ? '' : ' off'}` }, row));
+      })),
+      ...(members.length === 1 ? [h('div', { class: 'empty-state' }, 'You are the only member so far. Add your team to give them access.')] : []));
+  }
+
+  function inviteSheet(roles) {
+    const choices = roles.filter(assignable);
+    openSheet('Add a member', (close) => {
+      const name = h('input', { class: 'input', required: true, maxlength: '100', autocomplete: 'off' });
+      const email = h('input', { class: 'input', type: 'email', required: true, inputmode: 'email', autocapitalize: 'none', autocomplete: 'off' });
+      const role = h('select', { class: 'select' }, choices.map((r) => h('option', { value: r.id, selected: r.id === 'staff' ? true : null }, r.name)));
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const go = h('button', { class: 'btn block', type: 'submit' }, 'Add member');
+      const form = h('form', { novalidate: true }, err,
+        h('label', { class: 'field' }, h('span', null, 'Name'), name),
+        h('label', { class: 'field' }, h('span', null, 'Email'), email),
+        h('label', { class: 'field' }, h('span', null, 'Role'), role,
+          h('small', null, 'You can only give roles that do not exceed your own permissions.')),
+        h('div', { class: 'stack' }, go));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        err.hidden = true;
+        if (!name.value.trim() || !email.value.trim()) { err.textContent = 'Enter the name and email.'; err.hidden = false; return; }
+        go.disabled = true;
+        try {
+          const res = await api('POST', '/members', { displayName: name.value.trim(), email: email.value.trim().toLowerCase(), roleId: role.value });
+          close();
+          linkSheet(res.member.displayName, res.passwordSetupLink);
+          renderApp();
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; go.disabled = false; }
+      });
+      return form;
+    });
+  }
+
+  function linkSheet(name, link) {
+    openSheet('Member added', (close) => h('div', null,
+      h('p', { class: 'muted' }, `Send this link to ${name} so they can choose a password. It is shown only once, so copy it now.`),
+      h('div', { class: 'linkbox' }, link),
+      h('div', { class: 'stack' },
+        h('button', { class: 'btn block', type: 'button', onclick: () => copyText(link) }, 'Copy link'),
+        navigator.share ? h('button', { class: 'btn outline block', type: 'button', onclick: () => navigator.share({ title: 'Join Datrix', text: 'Choose your Datrix password', url: link }).catch(() => {}) }, 'Share') : null,
+        h('button', { class: 'btn quiet', type: 'button', onclick: close }, 'Done'))));
+  }
+
+  function memberSheet(m, roles) {
+    const choices = roles.filter((r) => assignable(r) || r.id === m.roleId);
+    openSheet(m.displayName, (close) => {
+      const role = h('select', { class: 'select' }, choices.map((r) => h('option', { value: r.id, selected: r.id === m.roleId ? true : null }, r.name)));
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const save = h('button', { class: 'btn block', type: 'button' }, 'Save role');
+      save.addEventListener('click', async () => {
+        if (role.value === m.roleId) { close(); return; }
+        save.disabled = true; err.hidden = true;
+        try { await api('PATCH', `/members/${m.uid}`, { roleId: role.value }); close(); toast('Role updated'); renderApp(); }
+        catch (ex) { err.textContent = ex.message; err.hidden = false; save.disabled = false; }
+      });
+      const active = m.status === 'active';
+      const toggle = h('button', { class: `btn block ${active ? 'danger' : 'outline'}`, type: 'button' }, active ? 'Deactivate' : 'Reactivate');
+      toggle.addEventListener('click', () => {
+        const apply = async () => { await api('PATCH', `/members/${m.uid}`, { status: active ? 'inactive' : 'active' }); toast(active ? 'Member deactivated' : 'Member reactivated'); renderApp(); };
+        if (!active) { apply().then(close).catch((ex) => { err.textContent = ex.message; err.hidden = false; }); return; }
+        close();
+        confirmSheet({ title: `Deactivate ${m.displayName}?`, message: 'They will be signed out and lose access straight away. You can reactivate them later.', action: 'Deactivate', danger: true, onConfirm: apply });
+      });
+      return h('div', null, h('p', { class: 'muted' }, m.email), h('br'), err,
+        h('label', { class: 'field' }, h('span', null, 'Role'), role),
+        h('div', { class: 'stack' }, save, toggle));
+    });
+  }
+
+  // ---------- Modules ----------
+  async function viewModules(main, seq) {
+    main.replaceChildren(pageHead('Modules'), ...skeleton());
+    const { modules } = await api('GET', '/modules');
+    if (!alive(seq)) return;
+    const manage = can('modules.manage');
+    main.replaceChildren(pageHead('Modules'),
+      h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Switch on only what your organization needs. Each one becomes a folder on your home screen.')),
+      h('ul', { class: 'list' }, modules.map((m) => {
+        const sw = h('button', { class: 'switch', type: 'button', role: 'switch', 'aria-checked': String(m.enabled), 'aria-label': m.name, disabled: manage ? null : true });
+        sw.addEventListener('click', async () => {
+          const next = sw.getAttribute('aria-checked') !== 'true';
+          sw.setAttribute('aria-checked', String(next)); sw.disabled = true;
+          try { await api('PUT', `/modules/${m.id}`, { enabled: next }); await loadMe(); toast(`${m.name} switched ${next ? 'on' : 'off'}`); }
+          catch (ex) { sw.setAttribute('aria-checked', String(!next)); toast(ex.message, true); }
+          sw.disabled = false;
+        });
+        return h('li', null, h('div', { class: `item m-${m.id}` },
+          h('span', { class: 'dot-tab', 'aria-hidden': 'true' }),
+          h('span', { class: 'grow' }, h('div', { class: 't' }, m.name), h('div', { class: 's' }, m.description)), sw));
+      })));
+  }
+
+  // ---------- Activity ----------
+  function describe(e, names, moduleNames) {
+    const who = names[e.actorUid] || 'Someone';
+    const target = names[e.targetId] || 'a member';
+    const mod = moduleNames[e.targetId] || 'a module';
+    const map = {
+      'organization.created': `${who} created the organization`,
+      'organization.updated': `${who} renamed the organization to “${e.meta?.to ?? ''}”`,
+      'role.created': `${who} created the role “${e.meta?.name ?? ''}”`,
+      'role.updated': `${who} changed a role`,
+      'role.deleted': `${who} deleted the role “${e.meta?.name ?? ''}”`,
+      'member.invited': `${who} added ${target}`,
+      'member.updated': `${who} changed ${target}`,
+      'module.enabled': `${who} switched on ${mod}`,
+      'module.disabled': `${who} switched off ${mod}`,
+    };
+    return map[e.action] || `${who}: ${e.action}`;
+  }
+
+  async function viewActivity(main, seq) {
+    main.replaceChildren(pageHead('Activity'), ...skeleton());
+    const [{ entries }, membersRes, modulesRes] = await Promise.all([
+      api('GET', '/audit-logs?limit=100'),
+      can('members.read') ? api('GET', '/members?limit=100').catch(() => ({ members: [] })) : { members: [] },
+      can('modules.read') ? api('GET', '/modules').catch(() => ({ modules: [] })) : { modules: [] },
+    ]);
+    if (!alive(seq)) return;
+    const names = Object.fromEntries(membersRes.members.map((m) => [m.uid, m.displayName]));
+    const moduleNames = Object.fromEntries(modulesRes.modules.map((m) => [m.id, m.name]));
+    main.replaceChildren(pageHead('Activity'),
+      entries.length
+        ? h('ol', { class: 'timeline' }, entries.map((e) => h('li', null, h('div', { class: 't' }, describe(e, names, moduleNames)), h('div', { class: 's' }, timeAgo(e.at)))))
+        : h('div', { class: 'empty-state' }, h('strong', null, 'Nothing yet'), 'Changes to members, roles and modules will show up here.'));
+  }
+
+  // ---------- More ----------
+  async function viewMore(main) {
+    const { organization } = state.me;
+    const row = (title, sub, onclick, trailing) => h('li', null, onclick
+      ? h('button', { class: 'item', type: 'button', onclick }, h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null), trailing || h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))
+      : h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null)));
+    main.replaceChildren(pageHead('More'),
+      h('div', { class: 'section' }, h('h2', null, 'Organization')),
+      h('ul', { class: 'list' },
+        row(organization.name, `${typeLabel(organization.type)}${can('organization.manage') ? ' · tap to rename' : ''}`, can('organization.manage') ? renameSheet : null),
+        can('roles.read') ? row('Roles and permissions', 'Control who can do what', () => { location.hash = '#/roles'; }) : null),
+      h('div', { class: 'section' }, h('h2', null, 'Account')),
+      h('ul', { class: 'list' },
+        row(session?.email || state.me.email, 'Signed in'),
+        row('Send a password reset email', null, async () => {
+          try { await idp('sendOobCode', { requestType: 'PASSWORD_RESET', email: session.email }); toast('Reset link sent to your email'); } catch (e) { toast(e.message, true); }
+        }),
+        row('Check server connection', null, async () => {
+          const t0 = Date.now();
+          try { const r = await request(`${API}/health`); toast(r.ok ? `Server is up (${Date.now() - t0} ms)` : 'Server answered with an error', !r.ok); } catch (e) { toast(e.message, true); }
+        }),
+        row('Sign out', null, () => signOut())),
+      h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Datrix 0.2')));
+  }
+
+  function renameSheet() {
+    openSheet('Rename organization', (close) => {
+      const name = h('input', { class: 'input', required: true, maxlength: '100', value: state.me.organization.name });
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const go = h('button', { class: 'btn block', type: 'submit' }, 'Save name');
+      const form = h('form', { novalidate: true }, err, h('label', { class: 'field' }, h('span', null, 'Organization name'), name), h('div', { class: 'stack' }, go));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (name.value.trim().length < 2) { err.textContent = 'The name needs at least 2 characters.'; err.hidden = false; return; }
+        go.disabled = true;
+        try { await api('PATCH', '/organization', { name: name.value.trim() }); await loadMe(); close(); toast('Name updated'); renderApp(); }
+        catch (ex) { err.textContent = ex.message; err.hidden = false; go.disabled = false; }
+      });
+      return form;
+    });
+  }
+
+  // ---------- Roles ----------
+  async function viewRoles(main, seq) {
+    main.replaceChildren(pageHead('Roles'), ...skeleton());
+    const { roles } = await api('GET', '/roles');
+    if (!alive(seq)) return;
+    const add = can('roles.manage') ? h('button', { class: 'btn small', type: 'button', onclick: () => roleSheet(null) }, 'New role') : null;
+    main.replaceChildren(pageHead('Roles', add),
+      h('div', { class: 'section' }, h('a', { class: 'btn quiet', href: '#/more' }, '‹ Back')),
+      h('ul', { class: 'list' }, roles.map((r) => h('li', null,
+        h('button', { class: 'item', type: 'button', onclick: () => roleSheet(r) },
+          h('span', { class: 'grow' }, h('div', { class: 't' }, r.name), h('div', { class: 's' }, `${r.permissions.length} permission${r.permissions.length === 1 ? '' : 's'}`)),
+          r.builtIn ? h('span', { class: 'chip muted' }, 'Built in') : h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))))));
+  }
+
+  function roleSheet(role) {
+    const editable = can('roles.manage') && !(role && role.builtIn);
+    openSheet(role ? role.name : 'New role', (close) => {
+      const name = h('input', { class: 'input', required: true, maxlength: '50', value: role?.name || '', disabled: editable ? null : true });
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const boxes = PERMS.map(([id, label]) => {
+        const mine = state.me.permissions.includes(id);
+        const box = h('input', { type: 'checkbox', id: `p-${id}`, checked: role?.permissions.includes(id) ? true : null, disabled: editable && mine ? null : true });
+        return { id, box, row: h('label', { class: `perm${editable && !mine ? ' locked' : ''}`, for: `p-${id}` }, box,
+          h('span', null, h('div', { class: 't' }, label), editable && !mine ? h('div', { class: 's' }, 'You do not hold this permission yourself') : null)) };
+      });
+      const save = h('button', { class: 'btn block', type: 'button' }, role ? 'Save changes' : 'Create role');
+      save.addEventListener('click', async () => {
+        err.hidden = true;
+        const permissions = boxes.filter((b) => b.box.checked).map((b) => b.id);
+        if (name.value.trim().length < 2) { err.textContent = 'The role name needs at least 2 characters.'; err.hidden = false; return; }
+        save.disabled = true;
+        try {
+          if (role) await api('PATCH', `/roles/${role.id}`, { name: name.value.trim(), permissions });
+          else await api('POST', '/roles', { name: name.value.trim(), permissions });
+          close(); toast('Role saved'); renderApp();
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; save.disabled = false; }
+      });
+      const remove = role && editable ? h('button', { class: 'btn danger block', type: 'button', onclick: () => {
+        close();
+        confirmSheet({ title: `Delete ${role.name}?`, message: 'Members using this role must be moved to another role first.', action: 'Delete role', danger: true,
+          onConfirm: async () => { await api('DELETE', `/roles/${role.id}`); toast('Role deleted'); renderApp(); } });
+      } }, 'Delete role') : null;
+      return h('div', null, err,
+        h('label', { class: 'field' }, h('span', null, 'Role name'), name),
+        h('div', { class: 'field' }, h('span', null, 'What this role can do'), boxes.map((b) => b.row)),
+        editable ? h('div', { class: 'stack' }, save, remove) : h('p', { class: 'muted' }, role?.builtIn ? 'Built-in roles cannot be changed.' : 'You do not have permission to change roles.'));
+    });
+  }
+
+  const VIEWS = { home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
+
+  // ---------- routing and start ----------
+  function route() {
+    const s = state.me?.state;
+    if (!session) return renderAuth('signin');
+    if (s === 'none') return renderCreateOrg();
+    if (s === 'org_suspended' || s === 'member_inactive') return renderBlocked(s);
+    return renderApp();
+  }
+
+  async function start() {
+    try {
+      root.replaceChildren(...skeleton());
+      await loadMe();
+      route();
+    } catch (err) {
+      if (!session) return;
+      root.replaceChildren(h('div', { class: 'auth-sheet' }, h('h1', null, 'Could not start'), h('p', { class: 'lede' }, err.message),
+        h('div', { class: 'stack' }, h('button', { class: 'btn block', type: 'button', onclick: start }, 'Try again'), h('button', { class: 'btn quiet', type: 'button', onclick: () => signOut() }, 'Sign out'))));
+    }
+  }
+
+  window.addEventListener('hashchange', () => { if (session && state.me?.state === 'ok') renderApp(); });
+
+  if (session && CFG.apiKey) start(); else renderAuth('signin');
+})();
