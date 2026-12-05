@@ -4,6 +4,7 @@ const { AppError } = require('../errors');
 const { parse } = require('../validate');
 const { writeAudit } = require('../audit');
 const { MODULES } = require('../permissions');
+const { MODULE_ENTITIES } = require('../moduleSchemas');
 const { authenticate, tenant, requirePermission } = require('../middleware/access');
 
 const toggleSchema = z.object({ enabled: z.boolean() }).strict();
@@ -15,7 +16,7 @@ module.exports = function moduleRoutes({ store, auth }) {
   router.get('/modules', ...base, requirePermission('modules.read'), (req, res) => {
     const enabled = new Set(req.ctx.org.modules || []);
     res.json({
-      modules: Object.entries(MODULES).map(([id, m]) => ({ id, ...m, enabled: enabled.has(id) })),
+      modules: Object.entries(MODULES).map(([id, m]) => ({ id, ...m, enabled: enabled.has(id), entities: MODULE_ENTITIES[id] })),
     });
   });
 
