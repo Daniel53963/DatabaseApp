@@ -1,3 +1,4 @@
+const path = require('node:path');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
@@ -21,7 +22,25 @@ function createApp({ store, auth, config = {} }) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy ?? 1); // needed so rate limits see real client IPs behind a host
-  app.use(helmet());
+  // Strict content-security policy: only our own scripts and styles run, and the page may only
+  // talk to this API and Firebase sign-in. Even if someone injects markup, it cannot run script.
+  app.use(helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://identitytoolkit.googleapis.com', 'https://securetoken.googleapis.com'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+  }));
   app.use(cors({
     origin(origin, cb) {
       // No Origin header = a native app or server-to-server call. Browsers must be on the allow-list.
@@ -48,6 +67,15 @@ function createApp({ store, auth, config = {} }) {
   api.use(require('./routes/audit')(deps));
   api.use(require('./routes/platform')(deps));
   app.use('/api/v1', api);
+
+  // The web app. /config.js hands the browser its (public) Firebase web key from the environment,
+  // so the key never needs to be edited into a file. Only the web/ folder is ever served.
+  const webDir = config.webDir || path.join(__dirname, '..', 'web');
+  app.get('/config.js', (_req, res) => {
+    res.set({ 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.send(`window.DATRIX_CONFIG=${JSON.stringify({ apiKey: config.webApiKey || '', apiBase: '' })};`);
+  });
+  app.use(express.static(webDir, { dotfiles: 'ignore', index: 'index.html', setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 
   app.use((_req, _res, next) => next(new AppError(404, 'NOT_FOUND', 'Route not found.')));
 
