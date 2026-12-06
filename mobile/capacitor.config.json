@@ -1,0 +1,12 @@
+{
+  "appId": "com.chidextech.datrix",
+  "appName": "Datrix",
+  "webDir": "www",
+  "server": {
+    "url": "https://datrixapi.onrender.com",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}
