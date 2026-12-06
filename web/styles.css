@@ -96,6 +96,9 @@ h1, h2, h3, p { margin: 0; }
   background: var(--paper);
   font-size: 16px;
 }
+textarea.input { height: auto; min-height: 92px; padding: 12px 14px; resize: vertical; font-family: inherit; line-height: 1.4; }
+.input[type=search] { -webkit-appearance: none; appearance: none; }
+.input:disabled, .select:disabled { background: var(--ground); color: var(--ink-3); }
 .input:focus, .select:focus { border-color: var(--field); outline: 3px solid var(--field-soft); outline-offset: 0; }
 .password-wrap { position: relative; }
 .password-wrap .input { padding-right: 64px; }
@@ -272,3 +275,6 @@ button.item:active { background: var(--field-soft); }
 @media (prefers-reduced-motion: reduce) {
   .panel, .skeleton, .switch::after, .toast { animation: none; transition: none; }
 }
+
+.page-head a.org { text-decoration: none; display: inline-block; padding: 4px 0; }
+.section + .list { margin-top: 14px; } .page > .list { margin-top: 12px; }

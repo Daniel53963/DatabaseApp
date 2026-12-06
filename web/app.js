@@ -360,7 +360,7 @@
       h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix'), h('p', null, 'One last step.')),
       h('div', { class: 'auth-sheet' }, h('h1', null, 'Set up your organization'),
         h('p', { class: 'lede' }, 'You will be its first administrator. You can add your team afterwards.'),
-        form, h('div', { class: 'stack' }, h('button', { class: 'btn quiet', type: 'button', onclick: () => signOut() }, 'Sign out'))));
+        form, h('div', { class: 'stack' }, state.me?.platformRole ? h('button', { class: 'btn outline block', type: 'button', onclick: renderPlatform }, 'Open platform console') : null, h('button', { class: 'btn quiet', type: 'button', onclick: () => signOut() }, 'Sign out'))));
     name.focus();
   }
 
@@ -389,7 +389,10 @@
   const currentTab = () => {
     const id = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];
     const tab = TABS.find(([t, , , ok]) => t === id && ok());
-    return tab ? tab[0] : (id === 'roles' && can('roles.read') ? 'roles' : 'home');
+    if (tab) return tab[0];
+    if (id === 'roles' && can('roles.read')) return 'roles';
+    if (id === 'm' && can('records.read')) return 'records';
+    return 'home';
   };
 
   function renderApp() {
@@ -446,7 +449,7 @@
         ? h('div', { class: 'folders' }, shown.map((m) => {
           const b = h('button', { class: `folder m-${m.id}${m.enabled ? '' : ' empty'}`, type: 'button' },
             h('strong', null, m.name), h('span', null, m.description), m.enabled ? null : h('em', null, can('modules.manage') ? 'Tap to switch on' : 'Not switched on'));
-          b.addEventListener('click', () => (m.enabled ? comingSoon(m) : can('modules.manage') ? switchOnSheet(m) : toast('Ask an administrator to switch this on.', true)));
+          b.addEventListener('click', () => (m.enabled ? openModule(m) : can('modules.manage') ? switchOnSheet(m) : toast('Ask an administrator to switch this on.', true)));
           return b;
         }))
         : h('div', { class: 'empty-state' }, h('strong', null, 'No folders yet'),
@@ -454,10 +457,9 @@
           can('modules.read') ? h('div', null, h('a', { class: 'btn', href: '#/modules' }, 'Choose modules')) : null));
   }
 
-  function comingSoon(m) {
-    openSheet(m.name, (close) => h('div', null,
-      h('p', { class: 'muted' }, `${m.name} is switched on. Its record screens are the next part of Datrix to be built, so there is nothing to open here yet.`),
-      h('div', { class: 'stack' }, h('button', { class: 'btn block', type: 'button', onclick: close }, 'Got it'))));
+  function openModule(m) {
+    if (!can('records.read')) { toast('Your role cannot view records.', true); return; }
+    location.hash = `#/m/${m.id}`;
   }
 
   function switchOnSheet(m) {
@@ -465,6 +467,122 @@
       title: `Switch on ${m.name}?`, message: `${m.description}. You can switch it off any time in Modules.`, action: 'Switch on',
       onConfirm: async () => { await api('PUT', `/modules/${m.id}`, { enabled: true }); await loadMe(); toast(`${m.name} switched on`); renderApp(); },
     });
+  }
+
+
+  // ---------- Records (one screen design for every module, driven by the server's field list) ----------
+  function fieldInput(field, value, disabled) {
+    const common = { class: 'input', id: `f-${field.key}`, disabled: disabled ? true : null };
+    let el;
+    if (field.type === 'longtext') el = h('textarea', { ...common, rows: '3', maxlength: '2000' });
+    else if (field.type === 'select') {
+      el = h('select', { class: 'select', id: common.id, disabled: common.disabled },
+        h('option', { value: '' }, field.required ? 'Choose…' : 'Not set'),
+        field.options.map((o) => h('option', { value: o }, o)));
+    } else {
+      const types = { number: 'number', date: 'date', email: 'email', phone: 'tel' };
+      el = h('input', { ...common, type: types[field.type] || 'text', maxlength: field.type === 'text' ? '200' : null,
+        inputmode: field.type === 'number' ? 'decimal' : null, step: field.type === 'number' ? 'any' : null, autocomplete: 'off', autocapitalize: field.type === 'email' ? 'none' : null });
+    }
+    el.value = value ?? '';
+    return el;
+  }
+
+  function recordSheet(mod, entityId, record) {
+    const def = mod.entities[entityId];
+    const editing = !!record;
+    const writable = can('records.write');
+    openSheet(editing ? def.label : `New ${def.label.toLowerCase()}`, (close) => {
+      const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
+      const inputs = def.fields.map((f) => ({ f, el: fieldInput(f, record?.[f.key], !writable) }));
+      const save = h('button', { class: 'btn block', type: 'submit' }, editing ? 'Save changes' : `Add ${def.label.toLowerCase()}`);
+      const form = h('form', { novalidate: true }, err,
+        inputs.map(({ f, el }) => h('label', { class: 'field', for: el.id }, h('span', null, f.label + (f.required ? ' *' : '')), el)),
+        writable ? h('div', { class: 'stack' }, save) : h('p', { class: 'muted' }, 'Your role can view records but not change them.'));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        err.hidden = true;
+        const body = {};
+        for (const { f, el } of inputs) {
+          const v = el.value.trim();
+          if (f.required && !v) { err.textContent = `${f.label} is required.`; err.hidden = false; el.focus(); return; }
+          if (f.type === 'number') { if (v !== '') body[f.key] = Number(v); else if (editing && !f.required) body[f.key] = null; }
+          else if (v !== '' || (editing && !f.required)) body[f.key] = v;
+        }
+        save.disabled = true;
+        try {
+          const url = `/records/${mod.id}/${entityId}`;
+          if (editing) await api('PATCH', `${url}/${record.id}`, body); else await api('POST', url, body);
+          close(); toast(editing ? 'Changes saved' : `${def.label} added`); renderApp();
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; save.disabled = false; }
+      });
+      const remove = editing && writable ? h('button', { class: 'btn danger block', type: 'button', onclick: () => {
+        close();
+        confirmSheet({ title: `Delete this ${def.label.toLowerCase()}?`, message: 'This cannot be undone.', action: 'Delete', danger: true,
+          onConfirm: async () => { await api('DELETE', `/records/${mod.id}/${entityId}/${record.id}`); toast(`${def.label} deleted`); renderApp(); } });
+      } }, 'Delete') : null;
+      if (remove) form.querySelector('.stack').append(remove);
+      return form;
+    });
+  }
+
+  function cellText(def, field, record) {
+    const v = record[field];
+    if (v === undefined || v === null || v === '') return '';
+    const meta = def.fields.find((x) => x.key === field);
+    return meta && meta.type === 'number' ? Number(v).toLocaleString() : String(v);
+  }
+
+  async function viewRecords(main, seq) {
+    const [, moduleId, entityParam] = location.hash.replace(/^#\/?/, '').split('/');
+    main.replaceChildren(h('div', { class: 'page-head' }, h('h1', null, '…')), ...skeleton());
+    if (!can('modules.read')) throw new ApiError(403, 'FORBIDDEN', 'Your role cannot open modules.');
+    const { modules } = await api('GET', '/modules');
+    if (!alive(seq)) return;
+    const mod = modules.find((m) => m.id === moduleId);
+    if (!mod || !mod.enabled) {
+      main.replaceChildren(pageHead('Not available'), h('div', { class: 'empty-state' }, 'This module is not switched on.', h('div', null, h('a', { class: 'btn', href: '#/home' }, 'Back to home'))));
+      return;
+    }
+    const entityId = Object.hasOwn(mod.entities, entityParam) ? entityParam : Object.keys(mod.entities)[0];
+    const def = mod.entities[entityId];
+    const { records, limit } = await api('GET', `/records/${mod.id}/${entityId}`);
+    if (!alive(seq)) return;
+
+    const search = h('input', { class: 'input', type: 'search', placeholder: `Search ${def.plural.toLowerCase()}`, 'aria-label': 'Search', autocomplete: 'off' });
+    const list = h('ul', { class: 'list' });
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = q ? records.filter((r) => def.fields.some((f) => String(r[f.key] ?? '').toLowerCase().includes(q))) : records;
+      list.replaceChildren(...shown.map((r) => {
+        const title = cellText(def, def.title, r) || '(no name)';
+        const sub = cellText(def, def.subtitle, r);
+        return h('li', null, h('button', { class: 'item', type: 'button', onclick: () => recordSheet(mod, entityId, r) },
+          h('span', { class: `avatar ${hue(title)}`, 'aria-hidden': 'true' }, initials(title)),
+          h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null),
+          h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')));
+      }));
+      empty.hidden = shown.length > 0;
+      empty.replaceChildren(...(records.length
+        ? [h('strong', null, 'No matches')]
+        : [h('strong', null, `No ${def.plural.toLowerCase()} yet`), can('records.write') ? `Tap Add to create the first ${def.label.toLowerCase()}.` : 'Nothing has been added yet.']));
+    };
+    const empty = h('div', { class: 'empty-state' });
+    search.addEventListener('input', draw);
+    const add = can('records.write') ? h('button', { class: 'btn small', type: 'button', onclick: () => recordSheet(mod, entityId, null) }, 'Add') : null;
+    const switcher = Object.entries(mod.entities).length > 1
+      ? h('div', { class: 'section' }, h('div', { class: 'choices' }, Object.entries(mod.entities).map(([id, e]) =>
+        h('button', { class: 'choice', type: 'button', 'aria-pressed': String(id === entityId), onclick: () => { location.hash = `#/m/${mod.id}/${id}`; } }, e.plural))))
+      : null;
+    main.replaceChildren(...[
+      h('div', { class: 'page-head' }, h('div', null, h('a', { class: 'org', href: '#/home' }, '‹ Home'), h('h1', null, mod.name)), add),
+      switcher,
+      h('div', { class: 'section' }, search),
+      list,
+      h('div', { class: 'section' }, empty),
+      records.length >= limit ? h('div', { class: 'section' }, h('p', { class: 'muted' }, `Showing the newest ${limit}. Use search to find older ones.`)) : null,
+    ].filter(Boolean));
+    draw();
   }
 
   // ---------- Members ----------
@@ -624,11 +742,13 @@
     const row = (title, sub, onclick, trailing) => h('li', null, onclick
       ? h('button', { class: 'item', type: 'button', onclick }, h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null), trailing || h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))
       : h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null)));
-    main.replaceChildren(pageHead('More'),
+    main.replaceChildren(...[pageHead('More'),
       h('div', { class: 'section' }, h('h2', null, 'Organization')),
       h('ul', { class: 'list' },
         row(organization.name, `${typeLabel(organization.type)}${can('organization.manage') ? ' · tap to rename' : ''}`, can('organization.manage') ? renameSheet : null),
         can('roles.read') ? row('Roles and permissions', 'Control who can do what', () => { location.hash = '#/roles'; }) : null),
+      state.me.platformRole ? h('div', { class: 'section' }, h('h2', null, 'Datrix staff')) : null,
+      state.me.platformRole ? h('ul', { class: 'list' }, row('Platform console', `Signed in as ${state.me.platformRole.replace('_', ' ')}`, renderPlatform)) : null,
       h('div', { class: 'section' }, h('h2', null, 'Account')),
       h('ul', { class: 'list' },
         row(session?.email || state.me.email, 'Signed in'),
@@ -640,7 +760,7 @@
           try { const r = await request(`${API}/health`); toast(r.ok ? `Server is up (${Date.now() - t0} ms)` : 'Server answered with an error', !r.ok); } catch (e) { toast(e.message, true); }
         }),
         row('Sign out', null, () => signOut())),
-      h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Datrix 0.2')));
+      h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Datrix 0.3'))].filter(Boolean));
   }
 
   function renameSheet() {
@@ -657,6 +777,39 @@
         catch (ex) { err.textContent = ex.message; err.hidden = false; go.disabled = false; }
       });
       return form;
+    });
+  }
+
+
+  // ---------- Platform console (Datrix staff only; the server checks the role on every call) ----------
+  async function renderPlatform() {
+    const seq = ++navSeq;
+    const main = h('main', { class: 'page' }, pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')), ...skeleton());
+    root.replaceChildren(main);
+    try {
+      const { organizations } = await api('GET', '/platform/organizations?limit=100');
+      if (!alive(seq)) return;
+      const canEdit = ['super_admin', 'support_admin'].includes(state.me.platformRole);
+      main.replaceChildren(
+        pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')),
+        h('div', { class: 'section' }, h('p', { class: 'muted' }, `${organizations.length} organization${organizations.length === 1 ? '' : 's'}. You see names and status only, never their members or records.`)),
+        h('ul', { class: 'list' }, organizations.map((o) => h('li', null, h(canEdit ? 'button' : 'div', { class: `item${o.status === 'active' ? '' : ' off'}`, type: canEdit ? 'button' : null, onclick: canEdit ? () => orgStatusSheet(o) : null },
+          h('span', { class: `avatar ${hue(o.id)}`, 'aria-hidden': 'true' }, initials(o.name)),
+          h('span', { class: 'grow' }, h('div', { class: 't' }, o.name), h('div', { class: 's' }, typeLabel(o.type))),
+          h('span', { class: `chip${o.status === 'active' ? '' : ' muted'}` }, o.status === 'active' ? 'Active' : 'Suspended'))))));
+    } catch (e) {
+      main.replaceChildren(pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')), h('div', { class: 'empty-state' }, e.message));
+    }
+  }
+  const pageHeadPlain = (title, action) => h('div', { class: 'page-head' }, h('div', null, h('h1', null, title)), action || null);
+
+  function orgStatusSheet(o) {
+    const suspend = o.status === 'active';
+    confirmSheet({
+      title: suspend ? `Suspend ${o.name}?` : `Reactivate ${o.name}?`,
+      message: suspend ? 'Everyone in this organization will be locked out until you reactivate it.' : 'Everyone in this organization will be able to sign in again.',
+      action: suspend ? 'Suspend' : 'Reactivate', danger: suspend,
+      onConfirm: async () => { await api('PATCH', `/platform/organizations/${encodeURIComponent(o.id)}`, { status: suspend ? 'suspended' : 'active' }); toast(suspend ? 'Organization suspended' : 'Organization reactivated'); renderPlatform(); },
     });
   }
 
@@ -709,7 +862,7 @@
     });
   }
 
-  const VIEWS = { home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
+  const VIEWS = { records: viewRecords, home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
 
   // ---------- routing and start ----------
   function route() {
