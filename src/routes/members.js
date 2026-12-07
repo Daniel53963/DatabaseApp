@@ -68,7 +68,9 @@ module.exports = function memberRoutes({ store, auth }) {
     // One-time link so the new member can choose their own password.
     // It is returned once to the inviter and is never stored or logged.
     const passwordSetupLink = await auth.generatePasswordResetLink(body.email);
-    res.status(201).json({ member: shape(uid, { ...body, status: 'active' }), passwordSetupLink });
+    // Also email it. If email fails the inviter still has the link above, so the invite never breaks.
+    const emailSent = await auth.sendPasswordSetupEmail(body.email).catch(() => false);
+    res.status(201).json({ member: shape(uid, { ...body, status: 'active' }), passwordSetupLink, emailSent });
   });
 
   router.patch('/members/:uid', ...base, requirePermission('members.manage'), async (req, res) => {
