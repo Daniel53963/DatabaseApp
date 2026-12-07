@@ -3,8 +3,28 @@
 const { AppError } = require('../errors');
 
 class FirebaseAuth {
-  constructor(auth) {
+  // webApiKey: the public Firebase web key, used only to ask Firebase to send the email.
+  constructor(auth, { webApiKey = '', fetchImpl = globalThis.fetch } = {}) {
     this.auth = auth;
+    this.webApiKey = webApiKey;
+    this.fetch = fetchImpl;
+  }
+
+  // Asks Firebase to email the person a "choose your password" link. Returns true or false and
+  // never throws, so a mail problem cannot break an invite. Neither the key nor the address is logged.
+  async sendPasswordSetupEmail(email) {
+    if (!this.webApiKey) return false;
+    try {
+      const res = await this.fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(this.webApiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestType: 'PASSWORD_RESET', email }),
+        signal: AbortSignal.timeout(10000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   async verifyIdToken(token) {
