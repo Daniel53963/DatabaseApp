@@ -41,6 +41,7 @@ jobs:
         working-directory: mobile
         run: |
           npx cap add android
+          npx @capacitor/assets generate --android --assetPath assets
           npx cap sync android
 
       - name: Build the app file
