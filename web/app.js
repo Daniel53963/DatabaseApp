@@ -634,7 +634,7 @@
         try {
           const res = await api('POST', '/members', { displayName: name.value.trim(), email: email.value.trim().toLowerCase(), roleId: role.value });
           close();
-          linkSheet(res.member.displayName, res.passwordSetupLink);
+          linkSheet(res.member.displayName, res.passwordSetupLink, res.emailSent, res.member.email);
           renderApp();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; go.disabled = false; }
       });
@@ -642,9 +642,12 @@
     });
   }
 
-  function linkSheet(name, link) {
+  function linkSheet(name, link, emailSent, email) {
     openSheet('Member added', (close) => h('div', null,
-      h('p', { class: 'muted' }, `Send this link to ${name} so they can choose a password. It is shown only once, so copy it now.`),
+      emailSent
+        ? h('p', { class: 'muted' }, `We emailed ${email} a link to choose a password. Ask ${name} to check the inbox and the spam folder.`)
+        : h('p', { class: 'muted' }, `We could not send the email, so send this link to ${name} yourself.`),
+      h('p', { class: 'muted' }, 'Backup link, shown only once:'),
       h('div', { class: 'linkbox' }, link),
       h('div', { class: 'stack' },
         h('button', { class: 'btn block', type: 'button', onclick: () => copyText(link) }, 'Copy link'),
