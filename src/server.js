@@ -29,7 +29,7 @@ db.settings({ ignoreUndefinedProperties: true });
 
 const app = createApp({
   store: new FirestoreStore(db),
-  auth: new FirebaseAuth(getAuth(firebaseApp)),
+  auth: new FirebaseAuth(getAuth(firebaseApp), { webApiKey: process.env.FIREBASE_WEB_API_KEY || '' }),
   config: {
     webApiKey: process.env.FIREBASE_WEB_API_KEY || '',
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
