@@ -41,6 +41,7 @@
     folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
     clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
     menu: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+    chart: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M21 20H3'],
   };
   function icon(name) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -259,6 +260,9 @@
     t.remove();
   }
 
+  // Tells the stylesheet which kind of screen is showing, so a laptop gets the right layout.
+  const setMode = (m) => { root.dataset.mode = m; };
+
   // ---------- signed-out screens ----------
   function renderAuth(mode, notice) {
     const signup = mode === 'signup';
@@ -308,6 +312,7 @@
     const heading = reset ? 'Reset your password' : signup ? 'Create your account' : 'Welcome back';
     const lede = reset ? 'We will email you a link to choose a new password.'
       : signup ? 'Next you will set up your organization.' : 'Sign in to manage your organization.';
+    setMode('auth');
     root.replaceChildren(
       h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix'),
         h('p', null, 'People, roles and records for your whole organization.')),
@@ -356,6 +361,7 @@
         route();
       } catch (ex) { err.textContent = ex.message; err.hidden = false; submit.disabled = false; }
     });
+    setMode('auth');
     root.replaceChildren(
       h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix'), h('p', null, 'One last step.')),
       h('div', { class: 'auth-sheet' }, h('h1', null, 'Set up your organization'),
@@ -366,6 +372,7 @@
 
   function renderBlocked(kind) {
     const suspended = kind === 'org_suspended';
+    setMode('auth');
     root.replaceChildren(
       h('div', { class: 'auth-hero' }, h('div', { class: 'wordmark' }, 'Datrix')),
       h('div', { class: 'auth-sheet' },
@@ -381,6 +388,7 @@
   // ---------- signed-in frame ----------
   const TABS = [
     ['home', 'Home', 'home', () => true],
+    ['reports', 'Reports', 'chart', () => can('records.read')],
     ['members', 'Members', 'users', () => can('members.read')],
     ['modules', 'Modules', 'folder', () => can('modules.read')],
     ['activity', 'Activity', 'clock', () => can('audit.read')],
@@ -400,8 +408,10 @@
     const tab = currentTab();
     const main = h('main', { class: 'page', id: 'main', tabindex: '-1' });
     const nav = h('nav', { class: 'tabs', 'aria-label': 'Main' },
+      h('div', { class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'D'), 'Datrix'),
       TABS.filter(([, , , ok]) => ok()).map(([id, label, ic]) =>
         h('a', { class: 'tab', href: `#/${id}`, 'aria-current': (tab === id || (tab === 'roles' && id === 'more')) ? 'page' : null }, icon(ic), label)));
+    setMode('app');
     root.replaceChildren(main, nav);
     VIEWS[tab](main, seq).catch((err) => {
       if (seq !== navSeq) return;
@@ -422,12 +432,23 @@
     const roleName = member.roleId === 'org_admin' ? 'Organization Admin' : member.roleId.startsWith('custom_') ? 'Custom role' : (BUILTIN_ROLES.find((r) => r.id === member.roleId)?.name || member.roleId);
     const count = h('span', { class: 'fact', hidden: true });
     const folders = h('div', { class: 'section' }, h('h2', null, 'Folders'), ...skeleton());
+    const glance = h('div', { class: 'section', hidden: true });
     main.replaceChildren(
       h('div', { class: 'hero' },
         h('div', { class: 'kind' }, typeLabel(organization.type)),
         h('h1', null, organization.name),
         h('div', { class: 'facts' }, h('span', { class: 'fact' }, `Hello, ${member.displayName}`), h('span', { class: 'fact' }, roleName), count)),
-      h('div', { class: 'home-sheet' }, folders));
+      h('div', { class: 'home-sheet' }, glance, folders));
+
+    if (can('records.read')) {
+      api('GET', '/reports/overview').then((rep) => {
+        if (!alive(seq)) return;
+        const cards = rep.modules.flatMap((m) => m.entities.filter((e) => e.total > 0).map((e) => statCard(e, m.id))).slice(0, 8);
+        if (!cards.length) return;
+        glance.replaceChildren(h('h2', null, 'At a glance'), h('div', { class: 'stats' }, cards), h('p', null, h('a', { class: 'btn quiet', href: '#/reports' }, 'See all reports')));
+        glance.hidden = false;
+      }).catch(() => {});
+    }
 
     if (can('members.read')) {
       api('GET', '/members?limit=100').then((r) => {
@@ -585,6 +606,86 @@
     draw();
   }
 
+
+  // ---------- Charts (drawn as plain SVG; colours come from the stylesheet, so no inline styles) ----------
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, ...kids) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+    el.append(...kids.filter(Boolean));
+    return el;
+  }
+  const fmt = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+  function donut(items) {
+    const total = items.reduce((n, i) => n + i.count, 0);
+    let used = 0;
+    const slices = items.map((it, idx) => {
+      const pct = (it.count / total) * 100;
+      const c = svgEl('circle', { class: `slice c${idx % 8}`, cx: 21, cy: 21, r: 15.9155, fill: 'none', 'stroke-width': 7,
+        'stroke-dasharray': `${pct} ${100 - pct}`, 'stroke-dashoffset': 25 - used, transform: 'rotate(0 21 21)' });
+      used += pct;
+      return c;
+    });
+    const label = svgEl('text', { x: 21, y: 22.5, 'text-anchor': 'middle', class: 'donut-total' }, document.createTextNode(fmt(total)));
+    return svgEl('svg', { class: 'donut', viewBox: '0 0 42 42', role: 'img', 'aria-label': `Total ${fmt(total)}` }, ...slices, label);
+  }
+
+  function bars(items) {
+    const max = Math.max(...items.map((i) => i.count));
+    return h('ul', { class: 'bars' }, items.map((it, idx) => h('li', null,
+      h('div', { class: 'bar-row' }, h('span', { class: 'bar-label' }, it.label), h('span', { class: 'bar-count' }, fmt(it.count))),
+      svgEl('svg', { class: 'bar', viewBox: '0 0 100 8', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+        svgEl('rect', { class: 'bar-bg', width: 100, height: 8, rx: 4 }),
+        svgEl('rect', { class: `fill c${idx % 8}`, width: Math.max(2, (it.count / max) * 100), height: 8, rx: 4 })))));
+  }
+
+  function chartCard(group) {
+    const items = group.items;
+    const useDonut = items.length >= 2 && items.length <= 5;
+    const legend = h('ul', { class: 'legend' }, items.map((it, idx) => h('li', null, h('span', { class: `swatch c${idx % 8}`, 'aria-hidden': 'true' }), h('span', { class: 'bar-label' }, it.label), h('b', null, fmt(it.count)))));
+    return h('section', { class: 'card chart' }, h('h3', null, group.label),
+      useDonut ? h('div', { class: 'donut-wrap' }, donut(items), legend) : bars(items));
+  }
+
+  function statCard(entity, moduleId) {
+    const open = () => { location.hash = `#/m/${moduleId}/${entity.id}`; };
+    const kids = [h('span', { class: 'stat-label' }, entity.plural), h('span', { class: 'stat-value' }, fmt(entity.total))];
+    if (entity.sum) kids.push(h('span', { class: 'stat-sub' }, `${entity.sum.label}: ${fmt(entity.sum.value)}`));
+    return can('records.read') ? h('button', { class: 'card stat', type: 'button', onclick: open }, kids) : h('div', { class: 'card stat' }, kids);
+  }
+
+  async function viewReports(main, seq) {
+    main.replaceChildren(pageHead('Reports'), ...skeleton());
+    const report = await api('GET', '/reports/overview');
+    if (!alive(seq)) return;
+    if (!report.modules.length) {
+      main.replaceChildren(pageHead('Reports'), h('div', { class: 'empty-state' }, h('strong', null, 'Nothing to report yet'),
+        'Switch on a module and add some records. Totals and charts appear here.',
+        can('modules.read') ? h('div', null, h('a', { class: 'btn', href: '#/modules' }, 'Choose modules')) : null));
+      return;
+    }
+    const sampled = report.modules.some((m) => m.entities.some((e) => e.sampled));
+    main.replaceChildren(...[
+      pageHead('Reports'),
+      ...report.modules.flatMap((m) => {
+        const withData = m.entities.filter((e) => e.total > 0);
+        return [
+          h('div', { class: 'section' }, h('h2', null, m.name)),
+          h('div', { class: 'stats' }, m.entities.map((e) => statCard(e, m.id))),
+          withData.some((e) => e.groups.length)
+            ? h('div', { class: 'charts' }, withData.flatMap((e) => e.groups.map((g) => {
+              const card = chartCard({ ...g, label: `${e.plural} by ${g.label.toLowerCase()}` });
+              return card;
+            })))
+            : h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Charts appear once you add records.')),
+        ];
+      }),
+      sampled ? h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Charts and sums use the newest 500 records of each type. Totals count everything.')) : null,
+      h('div', { class: 'section' }, h('p', { class: 'muted small' }, `Updated ${timeAgo(report.generatedAt)}. Reports refresh within a minute of any change.`)),
+    ].filter(Boolean));
+  }
+
   // ---------- Members ----------
   async function loadRoles() {
     try { return (await api('GET', '/roles')).roles; } catch { return BUILTIN_ROLES; }
@@ -705,6 +806,8 @@
   }
 
   // ---------- Activity ----------
+  const prettyType = (t) => String(t || 'a module').split('.').pop().replace(/_/g, ' ');
+
   function describe(e, names, moduleNames) {
     const who = names[e.actorUid] || 'Someone';
     const target = names[e.targetId] || 'a member';
@@ -719,6 +822,9 @@
       'member.updated': `${who} changed ${target}`,
       'module.enabled': `${who} switched on ${mod}`,
       'module.disabled': `${who} switched off ${mod}`,
+      'record.created': `${who} added a record to ${prettyType(e.targetType)}`,
+      'record.updated': `${who} changed a record in ${prettyType(e.targetType)}`,
+      'record.deleted': `${who} deleted a record from ${prettyType(e.targetType)}`,
     };
     return map[e.action] || `${who}: ${e.action}`;
   }
@@ -788,6 +894,7 @@
   async function renderPlatform() {
     const seq = ++navSeq;
     const main = h('main', { class: 'page' }, pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')), ...skeleton());
+    setMode('app');
     root.replaceChildren(main);
     try {
       const { organizations } = await api('GET', '/platform/organizations?limit=100');
@@ -865,7 +972,7 @@
     });
   }
 
-  const VIEWS = { records: viewRecords, home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
+  const VIEWS = { reports: viewReports, records: viewRecords, home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
 
   // ---------- routing and start ----------
   function route() {
@@ -878,6 +985,7 @@
 
   async function start() {
     try {
+      setMode('auth');
       root.replaceChildren(...skeleton());
       await loadMe();
       route();
