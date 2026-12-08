@@ -6,6 +6,7 @@ const { parse } = require('../validate');
 const { writeAudit } = require('../audit');
 const { MODULE_ENTITIES, LIMITS } = require('../moduleSchemas');
 const { authenticate, tenant, requirePermission } = require('../middleware/access');
+const { invalidate } = require('./reports');
 
 const MAX_LIST = 200;
 
@@ -66,6 +67,7 @@ module.exports = function recordRoutes({ store, auth }) {
       tx.set(`${collection}/${id}`, record);
       writeAudit(tx, req.ctx.orgId, { actorUid: req.user.uid, action: 'record.created', targetType: `${moduleId}.${entity}`, targetId: id });
     });
+    invalidate(store, req.ctx.orgId);
     res.status(201).json({ record: { id, ...record } });
   });
 
@@ -81,6 +83,7 @@ module.exports = function recordRoutes({ store, auth }) {
       writeAudit(tx, req.ctx.orgId, { actorUid: req.user.uid, action: 'record.updated', targetType: `${moduleId}.${entity}`, targetId: req.params.id });
       return { id: req.params.id, ...existing, ...next };
     });
+    invalidate(store, req.ctx.orgId);
     res.json({ record: updated });
   });
 
@@ -92,6 +95,7 @@ module.exports = function recordRoutes({ store, auth }) {
       tx.delete(`${collection}/${req.params.id}`);
       writeAudit(tx, req.ctx.orgId, { actorUid: req.user.uid, action: 'record.deleted', targetType: `${moduleId}.${entity}`, targetId: req.params.id });
     });
+    invalidate(store, req.ctx.orgId);
     res.status(204).end();
   });
 
