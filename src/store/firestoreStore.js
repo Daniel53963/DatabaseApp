@@ -49,6 +49,12 @@ class FirestoreStore {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
 
+  // Counts documents on the server without downloading them (cheap).
+  async count(collection) {
+    const snap = await this.db.collection(collection).count().get();
+    return snap.data().count;
+  }
+
   transaction(fn) {
     return this.db.runTransaction((tx) => fn(new FirestoreTx(this.db, tx)));
   }

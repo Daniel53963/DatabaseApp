@@ -72,6 +72,8 @@ class MemoryStore {
     return limit ? rows.slice(0, limit) : rows;
   }
 
+  async count(collection) { return (await this.list(collection)).length; }
+
   transaction(fn) {
     const run = async () => {
       const tx = new MemoryTx(this);
