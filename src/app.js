@@ -65,6 +65,7 @@ function createApp({ store, auth, config = {} }) {
   api.use(require('./routes/members')(deps));
   api.use(require('./routes/modules')(deps));
   api.use(require('./routes/records')(deps));
+  api.use(require('./routes/reports')(deps));
   api.use(require('./routes/audit')(deps));
   api.use(require('./routes/platform')(deps));
   app.use('/api/v1', api);
