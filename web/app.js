@@ -496,7 +496,12 @@
     const common = { class: 'input', id: `f-${field.key}`, disabled: disabled ? true : null };
     let el;
     if (field.type === 'longtext') el = h('textarea', { ...common, rows: '3', maxlength: '2000' });
-    else if (field.type === 'select') {
+    else if (field.type === 'ref') {
+      // A pick-list of another record type. Its choices are filled in after the form opens.
+      el = h('select', { class: 'select', id: common.id, disabled: common.disabled }, h('option', { value: '' }, 'Loading\u2026'));
+      el.dataset.current = value ?? '';
+      if (value) el.append(h('option', { value }, value));
+    } else if (field.type === 'select') {
       el = h('select', { class: 'select', id: common.id, disabled: common.disabled },
         h('option', { value: '' }, field.required ? 'Choose…' : 'Not set'),
         field.options.map((o) => h('option', { value: o }, o)));
@@ -517,9 +522,27 @@
       const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
       const inputs = def.fields.map((f) => ({ f, el: fieldInput(f, record?.[f.key], !writable) }));
       const save = h('button', { class: 'btn block', type: 'submit' }, editing ? 'Save changes' : `Add ${def.label.toLowerCase()}`);
+      const hints = {};
       const form = h('form', { novalidate: true }, err,
-        inputs.map(({ f, el }) => h('label', { class: 'field', for: el.id }, h('span', null, f.label + (f.required ? ' *' : '')), el)),
+        inputs.map(({ f, el }) => h('label', { class: 'field', for: el.id }, h('span', null, f.label + (f.required ? ' *' : '')), el,
+          f.type === 'ref' ? (hints[f.key] = h('small', { hidden: true })) : null)),
         writable ? h('div', { class: 'stack' }, save) : h('p', { class: 'muted' }, 'Your role can view records but not change them.'));
+      // Fill each pick-list from the records of the type it links to.
+      for (const { f, el } of inputs.filter((i) => i.f.type === 'ref')) {
+        const target = mod.entities[f.ref];
+        api('GET', `/records/${mod.id}/${f.ref}/options`).then(({ options }) => {
+          const current = el.dataset.current;
+          const list = current && !options.includes(current) ? [current, ...options] : options;
+          el.replaceChildren(h('option', { value: '' }, f.required ? 'Choose\u2026' : 'Not set'), ...list.map((o) => h('option', { value: o }, o)));
+          el.value = current;
+          if (!options.length) {
+            hints[f.key].replaceChildren(`No ${target.plural.toLowerCase()} yet. `, h('a', { href: `#/m/${mod.id}/${f.ref}`, onclick: close }, `Add ${target.plural.toLowerCase()} first`));
+            hints[f.key].hidden = false;
+          }
+        }).catch(() => {
+          el.replaceChildren(h('option', { value: el.dataset.current }, el.dataset.current || 'Could not load the list'));
+        });
+      }
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         err.hidden = true;
