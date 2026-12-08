@@ -9,6 +9,7 @@ const { authenticate, tenant, requirePermission } = require('../middleware/acces
 const { invalidate } = require('./reports');
 
 const MAX_LIST = 200;
+const MAX_OPTIONS = 500;
 
 function fieldSchema(field) {
   switch (field.type) {
@@ -43,7 +44,24 @@ function resolveEntity(req) {
   const def = mod && Object.hasOwn(mod, entity) ? mod[entity] : null;
   if (!def) throw new AppError(404, 'NOT_FOUND', 'Unknown module or record type.');
   if (!(req.ctx.org.modules || []).includes(moduleId)) throw new AppError(409, 'MODULE_DISABLED', 'This module is not switched on.');
-  return { def, collection: `organizations/${req.ctx.orgId}/rec_${moduleId}_${entity}`, moduleId, entity };
+  return { def, collection: collectionFor(req.ctx.orgId, moduleId, entity), moduleId, entity };
+}
+
+const collectionFor = (orgId, moduleId, entity) => `organizations/${orgId}/rec_${moduleId}_${entity}`;
+
+// A linked field must name a record that exists in the same organization and module.
+// Looked up by title inside this organization's own collection, so nothing leaks across tenants.
+async function checkLinks(store, orgId, moduleId, def, data) {
+  for (const field of def.fields) {
+    if (field.type !== 'ref') continue;
+    const value = data[field.key];
+    if (typeof value !== 'string' || value === '') continue;
+    const target = MODULE_ENTITIES[moduleId][field.ref];
+    const hit = await store.list(collectionFor(orgId, moduleId, field.ref), { where: [[target.title, '==', value]], limit: 1 });
+    if (!hit.length) {
+      throw new AppError(400, 'VALIDATION_ERROR', `${field.label}: choose an existing ${target.label.toLowerCase()} from the list.`, { field: field.key });
+    }
+  }
 }
 
 module.exports = function recordRoutes({ store, auth }) {
@@ -57,9 +75,18 @@ module.exports = function recordRoutes({ store, auth }) {
     res.json({ records: rows, limit: MAX_LIST });
   });
 
+  // The values a pick-list can offer: the titles of this record type, newest first, de-duplicated.
+  router.get(`${path}/options`, ...base, requirePermission('records.read'), async (req, res) => {
+    const { def, collection } = resolveEntity(req);
+    const rows = await store.list(collection, { orderBy: ['createdAt', 'desc'], limit: MAX_OPTIONS });
+    const labels = [...new Set(rows.map((r) => String(r[def.title] ?? '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    res.json({ options: labels, limit: MAX_OPTIONS });
+  });
+
   router.post(path, ...base, requirePermission('records.write'), async (req, res) => {
     const { def, collection, moduleId, entity } = resolveEntity(req);
     const data = parse(buildSchema(def, false), req.body);
+    await checkLinks(store, req.ctx.orgId, moduleId, def, data);
     const id = randomUUID();
     const now = new Date().toISOString();
     const record = { ...data, createdAt: now, updatedAt: now, createdBy: req.user.uid };
@@ -75,6 +102,7 @@ module.exports = function recordRoutes({ store, auth }) {
     const { def, collection, moduleId, entity } = resolveEntity(req);
     const patch = parse(buildSchema(def, true), req.body);
     if (!Object.keys(patch).length) throw new AppError(400, 'VALIDATION_ERROR', 'Nothing to change.');
+    await checkLinks(store, req.ctx.orgId, moduleId, def, patch);
     const updated = await store.transaction(async (tx) => {
       const existing = await tx.get(`${collection}/${req.params.id}`);
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Record not found.');
