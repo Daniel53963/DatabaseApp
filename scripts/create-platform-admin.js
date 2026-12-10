@@ -4,7 +4,8 @@
 // Usage (after setting FIREBASE_SERVICE_ACCOUNT_JSON in your environment):
 //   node scripts/create-platform-admin.js <firebase-uid> super_admin
 require('dotenv').config();
-const admin = require('firebase-admin');
+const { initializeApp, cert, applicationDefault } = require('firebase-admin/app');
+const { getFirestore } = require('firebase-admin/firestore');
 const { PLATFORM_ROLES } = require('../src/permissions');
 
 const [uid, role] = process.argv.slice(2);
@@ -13,12 +14,9 @@ if (!uid || !PLATFORM_ROLES.includes(role)) {
   process.exit(1);
 }
 
-if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-  admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)) });
-} else {
-  admin.initializeApp();
-}
+const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+const app = initializeApp({ credential: raw ? cert(JSON.parse(raw)) : applicationDefault() });
 
-admin.firestore().doc(`platformAdmins/${uid}`).set({ role, createdAt: new Date().toISOString() })
+getFirestore(app).doc(`platformAdmins/${uid}`).set({ role, createdAt: new Date().toISOString() })
   .then(() => { console.log(`Done: ${uid} is now ${role}.`); process.exit(0); })
   .catch((err) => { console.error('Failed:', err.message); process.exit(1); });
