@@ -303,6 +303,8 @@
         }
         const data = await idp(signup ? 'signUp' : 'signInWithPassword', { email: mail, password: password.value, returnSecureToken: true });
         saveSession({ ...data, email: mail });
+        // New accounts get a verification email. If it fails they can resend it later.
+        if (signup) idp('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: data.idToken }).catch(() => {});
         await start();
       } catch (ex) {
         err.textContent = ex.message; err.hidden = false; submit.disabled = false;
@@ -335,6 +337,7 @@
     const you = h('input', { class: 'input', required: true, maxlength: '100', autocomplete: 'name' });
     const err = h('div', { class: 'form-error', role: 'alert', hidden: true });
     const submit = h('button', { class: 'btn block', type: 'submit' }, 'Create organization');
+    const verifyBox = h('div', { class: 'stack' });
     const buttons = ORG_TYPES.map(([id, label]) => {
       const b = h('button', { class: 'choice', type: 'button', 'aria-pressed': 'false' }, label);
       b.addEventListener('click', () => {
@@ -347,7 +350,7 @@
       h('label', { class: 'field' }, h('span', null, 'Organization name'), name),
       h('div', { class: 'field' }, h('span', null, 'What kind of organization is it?'), h('div', { class: 'choices' }, buttons)),
       h('label', { class: 'field' }, h('span', null, 'Your name'), you),
-      h('div', { class: 'stack' }, submit));
+      h('div', { class: 'stack' }, submit), verifyBox);
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       err.hidden = true;
@@ -359,7 +362,17 @@
         await api('POST', '/organizations', { name: name.value.trim(), type: kind, adminName: you.value.trim() });
         await loadMe();
         route();
-      } catch (ex) { err.textContent = ex.message; err.hidden = false; submit.disabled = false; }
+      } catch (ex) {
+        err.textContent = ex.message; err.hidden = false; submit.disabled = false;
+        if (ex.code === 'EMAIL_NOT_VERIFIED') {
+          verifyBox.replaceChildren(
+            h('button', { class: 'btn outline block', type: 'button', onclick: async () => {
+              try { await idp('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: await getToken() }); toast('Verification email sent. Check your spam folder too.'); } catch (e2) { toast(e2.message, true); }
+            } }, 'Send the email again'),
+            h('p', { class: 'muted' }, 'After you tap the link in the email, come back here and press Create organization again.'));
+          session.expiresAt = 0; // forces a fresh sign-in token that knows the email is now verified
+        }
+      }
     });
     setMode('auth');
     root.replaceChildren(
@@ -395,10 +408,11 @@
     ['more', 'More', 'menu', () => true],
   ];
   const currentTab = () => {
-    const id = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0];
+    const id = (location.hash.replace(/^#\/?/, '') || 'home').split(/[/?]/)[0];
     const tab = TABS.find(([t, , , ok]) => t === id && ok());
     if (tab) return tab[0];
     if (id === 'roles' && can('roles.read')) return 'roles';
+    if (id === 'billing' && can('organization.read')) return 'billing';
     if (id === 'm' && can('records.read')) return 'records';
     return 'home';
   };
@@ -410,7 +424,7 @@
     const nav = h('nav', { class: 'tabs', 'aria-label': 'Main' },
       h('div', { class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'D'), 'Datrix'),
       TABS.filter(([, , , ok]) => ok()).map(([id, label, ic]) =>
-        h('a', { class: 'tab', href: `#/${id}`, 'aria-current': (tab === id || (tab === 'roles' && id === 'more')) ? 'page' : null }, icon(ic), label)));
+        h('a', { class: 'tab', href: `#/${id}`, 'aria-current': (tab === id || ((tab === 'roles' || tab === 'billing') && id === 'more')) ? 'page' : null }, icon(ic), label)));
     setMode('app');
     root.replaceChildren(main, nav);
     VIEWS[tab](main, seq).catch((err) => {
@@ -613,6 +627,9 @@
     };
     const empty = h('div', { class: 'empty-state' });
     search.addEventListener('input', draw);
+    const importBtn = can('records.write') ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => importSheet(mod, entityId, def) }, 'Import') : null;
+    const printBtn = h('button', { class: 'btn small ghost', type: 'button', onclick: () => window.print() }, 'Print');
+    const exportBtn = h('button', { class: 'btn small ghost', type: 'button', onclick: () => exportCsv(mod.id, entityId) }, 'Export');
     const add = can('records.write') ? h('button', { class: 'btn small', type: 'button', onclick: () => recordSheet(mod, entityId, null) }, 'Add') : null;
     const switcher = Object.entries(mod.entities).length > 1
       ? h('div', { class: 'section' }, h('div', { class: 'choices' }, Object.entries(mod.entities).map(([id, e]) =>
@@ -620,6 +637,7 @@
       : null;
     main.replaceChildren(...[
       h('div', { class: 'page-head' }, h('div', null, h('a', { class: 'org', href: '#/home' }, '‹ Home'), h('h1', null, mod.name)), add),
+      h('div', { class: 'section row-actions' }, printBtn, exportBtn, importBtn),
       switcher,
       h('div', { class: 'section' }, search),
       list,
@@ -690,7 +708,7 @@
     }
     const sampled = report.modules.some((m) => m.entities.some((e) => e.sampled));
     main.replaceChildren(...[
-      pageHead('Reports'),
+      pageHead('Reports', h('button', { class: 'btn small ghost', type: 'button', onclick: () => window.print() }, 'Print / PDF')),
       ...report.modules.flatMap((m) => {
         const withData = m.entities.filter((e) => e.total > 0);
         return [
@@ -868,6 +886,175 @@
         : h('div', { class: 'empty-state' }, h('strong', null, 'Nothing yet'), 'Changes to members, roles and modules will show up here.'));
   }
 
+
+  // ---------- export ----------
+  async function exportCsv(moduleId, entityId) {
+    try {
+      const token = await getToken();
+      const res = await request(`${API}/records/${moduleId}/${entityId}/export.csv`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error?.message || 'Export failed. Please try again.');
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = h('a', { href: url, download: `${moduleId}-${entityId}.csv` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('Spreadsheet downloaded');
+    } catch (e) { toast(e.message, true); }
+  }
+
+
+  // ---------- import from a spreadsheet (CSV) ----------
+  function parseCsv(text) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let q = false;
+    const t = text.replace(/^﻿/, '');
+    for (let i = 0; i < t.length; i += 1) {
+      const c = t[i];
+      if (q) {
+        if (c === '"' && t[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') q = false; else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cell); cell = ''; } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && t[i + 1] === '\n') i += 1;
+        row.push(cell); cell = '';
+        if (row.some((x) => x.trim() !== '')) rows.push(row);
+        row = [];
+      } else cell += c;
+    }
+    row.push(cell);
+    if (row.some((x) => x.trim() !== '')) rows.push(row);
+    return rows;
+  }
+
+  function importSheet(mod, entityId, def) {
+    openSheet(`Import ${def.plural.toLowerCase()}`, (close) => {
+      const out = h('div', { class: 'stack' });
+      const file = h('input', { class: 'input', type: 'file', accept: '.csv,text/csv', 'aria-label': 'Choose a CSV file' });
+      const labels = def.fields.map((f) => f.label).join(', ');
+      file.addEventListener('change', async () => {
+        const f = file.files[0];
+        if (!f) return;
+        if (f.size > 1000000) { out.replaceChildren(h('div', { class: 'form-error' }, 'That file is too large. Keep it under 1 MB.')); return; }
+        const [head, ...body] = parseCsv(await f.text());
+        const cols = (head || []).map((x) => {
+          const k = x.trim().toLowerCase();
+          return def.fields.find((fl) => fl.label.toLowerCase() === k || fl.key.toLowerCase() === k) || null;
+        });
+        if (!cols.some(Boolean)) { out.replaceChildren(h('div', { class: 'form-error' }, `No matching column names. Use these in the first row: ${labels}`)); return; }
+        const rows = body.map((cells) => {
+          const o = {};
+          cols.forEach((fl, i) => {
+            const v = (cells[i] ?? '').trim();
+            if (!fl || v === '') return;
+            o[fl.key] = fl.type === 'number' ? Number(v.replace(/,/g, '')) : v;
+          });
+          return o;
+        });
+        out.replaceChildren(h('p', { class: 'muted' }, `Importing ${rows.length} row${rows.length === 1 ? '' : 's'}…`));
+        let created = 0;
+        const problems = [];
+        try {
+          for (let i = 0; i < rows.length; i += 100) {
+            const r = await api('POST', `/records/${mod.id}/${entityId}/import`, { rows: rows.slice(i, i + 100) });
+            created += r.created;
+            r.errors.forEach((e) => problems.push(`Row ${i + e.row + 1}: ${e.message}`));
+          }
+        } catch (e) { problems.push(e.message); }
+        out.replaceChildren(
+          h('p', null, `${created} added.${problems.length ? ` ${problems.length} skipped:` : ''}`),
+          problems.length ? h('ul', { class: 'muted' }, problems.slice(0, 8).map((p) => h('li', null, p))) : null,
+          h('button', { class: 'btn block', type: 'button', onclick: () => { close(); renderApp(); } }, 'Done'));
+      });
+      return h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, `Choose a CSV file (save your sheet as CSV from Excel or Google Sheets). The first row must name the columns: ${labels}. Linked fields must match an existing record exactly.`),
+        file, out);
+    });
+  }
+
+  // ---------- recycle bin ----------
+  function binSheet() {
+    openSheet('Recycle bin', (close) => {
+      const list = h('ul', { class: 'list' });
+      const note = h('p', { class: 'muted' }, 'Loading…');
+      const load = async () => {
+        try {
+          const { items, keepDays } = await api('GET', '/trash');
+          note.textContent = items.length ? `Deleted records stay here for ${keepDays} days.` : 'The bin is empty.';
+          list.replaceChildren(...items.map((it) => h('li', null, h('div', { class: 'item' },
+            h('span', { class: 'grow' }, h('div', { class: 't' }, it.title), h('div', { class: 's' }, `${it.kind} · deleted ${timeAgo(it.deletedAt)}`)),
+            h('button', { class: 'btn small', type: 'button', onclick: async () => {
+              try { await api('POST', `/trash/${it.id}/restore`, {}); toast('Restored'); load(); } catch (e) { toast(e.message, true); }
+            } }, 'Restore'),
+            h('button', { class: 'btn small ghost', type: 'button', onclick: async () => {
+              if (!window.confirm('Delete this for good? This cannot be undone.')) return;
+              try { await api('DELETE', `/trash/${it.id}`); load(); } catch (e) { toast(e.message, true); }
+            } }, 'Delete')))));
+        } catch (e) { note.textContent = e.message; }
+      };
+      load();
+      return h('div', { class: 'stack' }, note, list, h('button', { class: 'btn quiet block', type: 'button', onclick: close }, 'Close'));
+    });
+  }
+
+  // ---------- plan and billing ----------
+  const naira = (kobo) => (kobo === 0 ? 'Free' : `₦${(kobo / 100).toLocaleString('en-NG')} / month`);
+  const cap = (n) => (n === null ? 'Unlimited' : n.toLocaleString('en-NG'));
+
+  async function viewBilling(main, seq) {
+    main.replaceChildren(pageHead('Plan and billing'), ...skeleton());
+    // After paying, Paystack sends the person back here with ?reference=...
+    const ref = new URLSearchParams(location.hash.split('?')[1] || '').get('reference');
+    if (ref && can('organization.manage')) {
+      history.replaceState(null, '', '#/billing');
+      try {
+        const r = await api('POST', '/billing/verify', { reference: ref });
+        toast(r.paid ? 'Payment received. Your plan is updated.' : 'Payment not completed yet.', !r.paid);
+      } catch (e) { toast(e.message, true); }
+    }
+    const b = await api('GET', '/billing');
+    if (!alive(seq)) return;
+    const cur = b.current;
+    const plan = b.plans.find((p) => p.id === cur.id);
+    const until = cur.expiresAt ? new Date(cur.expiresAt).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }) : null;
+    const meter = (label, used, limit) => h('li', null, h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, label),
+      h('div', { class: 's' }, `${used.toLocaleString('en-NG')} of ${cap(limit)}`))));
+    const choose = (p) => async () => {
+      try {
+        const r = await api('POST', '/billing/checkout', { planId: p.id });
+        location.href = r.authorizationUrl;
+      } catch (e) { toast(e.message, true); }
+    };
+    main.replaceChildren(...[
+      pageHead('Plan and billing'),
+      h('div', { class: 'section' },
+        h('h2', null, `${plan.name} plan`),
+        h('p', { class: 'muted' }, cur.expired
+          ? `Your ${cur.was} period ended, so you are on the Free plan. Your data is safe. Upgrade to add more.`
+          : until ? `Active until ${until}.` : 'No expiry date.'),
+        !b.enforced ? h('p', { class: 'muted' }, 'Limits are not being enforced yet, so nothing is blocked during testing.') : null),
+      h('div', { class: 'section' }, h('h2', null, 'Usage')),
+      h('ul', { class: 'list' },
+        meter('Members', b.usage.members, plan.members),
+        meter('Modules switched on', b.usage.modules, plan.modules),
+        meter('Records in your largest type', b.usage.records.largestType, plan.records)),
+      h('div', { class: 'section' }, h('h2', null, 'Plans')),
+      h('ul', { class: 'list' }, b.plans.filter((p) => p.id !== 'trial').map((p) => h('li', null,
+        h('div', { class: 'item' },
+          h('span', { class: 'grow' },
+            h('div', { class: 't' }, `${p.name} · ${naira(p.priceKobo)}`),
+            h('div', { class: 's' }, `${cap(p.members)} members · ${cap(p.modules)} modules · ${cap(p.records)} records per type${p.charts ? ' · charts' : ''}${p.exports ? ' · export' : ''}`)),
+          p.priceKobo > 0 && p.id !== cur.id && can('organization.manage') && b.paymentsEnabled
+            ? h('button', { class: 'btn small', type: 'button', onclick: choose(p) }, 'Choose')
+            : p.id === cur.id ? h('span', { class: 'muted' }, 'Current') : null)))),
+      !b.paymentsEnabled ? h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Online payment is not switched on yet. Contact Datrix to upgrade.')) : null,
+    ].filter(Boolean));
+  }
+
   // ---------- More ----------
   async function viewMore(main) {
     const { organization } = state.me;
@@ -878,7 +1065,9 @@
       h('div', { class: 'section' }, h('h2', null, 'Organization')),
       h('ul', { class: 'list' },
         row(organization.name, `${typeLabel(organization.type)}${can('organization.manage') ? ' · tap to rename' : ''}`, can('organization.manage') ? renameSheet : null),
-        can('roles.read') ? row('Roles and permissions', 'Control who can do what', () => { location.hash = '#/roles'; }) : null),
+        can('roles.read') ? row('Roles and permissions', 'Control who can do what', () => { location.hash = '#/roles'; }) : null,
+        can('records.write') ? row('Recycle bin', 'Restore deleted records', binSheet) : null,
+        can('organization.read') ? row('Plan and billing', 'See your plan, usage and upgrade', () => { location.hash = '#/billing'; }) : null),
       state.me.platformRole ? h('div', { class: 'section' }, h('h2', null, 'Datrix staff')) : null,
       state.me.platformRole ? h('ul', { class: 'list' }, row('Platform console', `Signed in as ${state.me.platformRole.replace('_', ' ')}`, renderPlatform)) : null,
       h('div', { class: 'section' }, h('h2', null, 'Account')),
@@ -891,6 +1080,8 @@
           const t0 = Date.now();
           try { const r = await request(`${API}/health`); toast(r.ok ? `Server is up (${Date.now() - t0} ms)` : 'Server answered with an error', !r.ok); } catch (e) { toast(e.message, true); }
         }),
+        row('Privacy policy', null, () => { location.href = '/privacy.html'; }),
+        row('Terms of use', null, () => { location.href = '/terms.html'; }),
         row('Sign out', null, () => signOut())),
       h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Datrix 0.3'))].filter(Boolean));
   }
@@ -995,7 +1186,7 @@
     });
   }
 
-  const VIEWS = { reports: viewReports, records: viewRecords, home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles };
+  const VIEWS = { reports: viewReports, records: viewRecords, home: viewHome, members: viewMembers, modules: viewModules, activity: viewActivity, more: viewMore, roles: viewRoles, billing: viewBilling };
 
   // ---------- routing and start ----------
   function route() {

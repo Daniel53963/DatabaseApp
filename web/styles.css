@@ -366,3 +366,22 @@ button.stat:hover { border-color: var(--field); }
 }
 
 .section .stats, .section .charts { padding-left: 0; padding-right: 0; }
+
+.row-actions { display: flex; gap: 8px; align-items: center; }
+.btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+
+.legal-body { background: var(--bg, #fff); }
+.legal { max-width: 720px; margin: 0 auto; padding: 24px 20px 64px; line-height: 1.6; }
+.legal h1 { font-size: 30px; margin: 12px 0; }
+.legal h2 { font-size: 19px; margin: 28px 0 6px; }
+.legal ul { padding-left: 20px; }
+.legal .draft { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+
+@media print {
+  .tabs, .scrim, .toast, .row-actions, .btn, .choices, input[type=search] { display: none !important; }
+  body, .page { background: #fff !important; color: #000 !important; }
+  .page { padding: 0 !important; max-width: none !important; margin: 0 !important; }
+  .list, .stat, .chart { break-inside: avoid; box-shadow: none !important; }
+  .item { break-inside: avoid; }
+}
+.section.row-actions { flex-wrap: wrap; }
