@@ -91,3 +91,39 @@ test('a failed invite does not leave an orphan sign-in account', async () => {
   assert.equal([...auth.users.values()].some((u) => u.email === 'ghost@x.example'), false);
   assert.equal((await store.list(`organizations/${orgId}/members`)).length, 1);
 });
+
+// ---- invite emails ----
+const { FirebaseAuth } = require('../src/auth/firebaseAuth');
+
+test('inviting a member sends the setup email and still returns the backup link', async () => {
+  const c = setup();
+  await c.makeOrg('alice');
+  const res = await c.as('alice').post('/members', { email: 'New@Example.com', displayName: 'New Person', roleId: 'staff' });
+  assert.equal(res.status, 201);
+  assert.equal(res.body.emailSent, true);
+  assert.ok(res.body.passwordSetupLink);
+  assert.deepEqual(c.auth.sentEmails, ['new@example.com']);
+});
+
+test('if email sending fails the invite still succeeds and says so', async () => {
+  const c = setup();
+  await c.makeOrg('alice');
+  c.auth.emailsWork = false;
+  const res = await c.as('alice').post('/members', { email: 'x@example.com', displayName: 'X', roleId: 'staff' });
+  assert.equal(res.status, 201);
+  assert.equal(res.body.emailSent, false);
+  assert.ok(res.body.passwordSetupLink);
+});
+
+test('FirebaseAuth email sender calls Firebase correctly and never throws', async () => {
+  const calls = [];
+  const ok = new FirebaseAuth({}, { webApiKey: 'KEY1', fetchImpl: async (url, opts) => { calls.push({ url, body: JSON.parse(opts.body) }); return { ok: true }; } });
+  assert.equal(await ok.sendPasswordSetupEmail('a@b.co'), true);
+  assert.match(calls[0].url, /^https:\/\/identitytoolkit\.googleapis\.com\/v1\/accounts:sendOobCode\?key=KEY1$/);
+  assert.deepEqual(calls[0].body, { requestType: 'PASSWORD_RESET', email: 'a@b.co' });
+  const rejected = new FirebaseAuth({}, { webApiKey: 'K', fetchImpl: async () => ({ ok: false }) });
+  assert.equal(await rejected.sendPasswordSetupEmail('a@b.co'), false);
+  const broken = new FirebaseAuth({}, { webApiKey: 'K', fetchImpl: async () => { throw new Error('network'); } });
+  assert.equal(await broken.sendPasswordSetupEmail('a@b.co'), false);
+  assert.equal(await new FirebaseAuth({}, { fetchImpl: async () => { throw new Error('should not be called'); } }).sendPasswordSetupEmail('a@b.co'), false);
+});
