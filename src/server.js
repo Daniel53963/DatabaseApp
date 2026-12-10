@@ -32,6 +32,12 @@ const app = createApp({
   auth: new FirebaseAuth(getAuth(firebaseApp), { webApiKey: process.env.FIREBASE_WEB_API_KEY || '' }),
   config: {
     webApiKey: process.env.FIREBASE_WEB_API_KEY || '',
+    requireVerifiedEmail: process.env.REQUIRE_VERIFIED_EMAIL === 'true',
+    billing: {
+      secretKey: process.env.PAYSTACK_SECRET_KEY || '',
+      callbackUrl: process.env.APP_URL ? `${process.env.APP_URL.replace(/\/$/, '')}/#/billing` : '',
+      enforce: process.env.PLANS_ENFORCED === 'true',
+    },
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   },
 });

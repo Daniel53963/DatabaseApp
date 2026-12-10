@@ -18,7 +18,9 @@ const updateSchema = z.object({
 
 const shape = (uid, m) => ({ uid, email: m.email, displayName: m.displayName, roleId: m.roleId, status: m.status });
 
-module.exports = function memberRoutes({ store, auth }) {
+const { assertWithin } = require('../plans');
+
+module.exports = function memberRoutes({ store, auth, billing = {} }) {
   const router = express.Router();
   const base = [authenticate(auth), tenant(store)];
 
@@ -38,6 +40,8 @@ module.exports = function memberRoutes({ store, auth }) {
     if (!holdsAll(req.ctx.permissions, role.permissions)) {
       throw new AppError(403, 'PERMISSION_ESCALATION', 'You cannot assign a role more powerful than your own.');
     }
+
+    await assertWithin(AppError, { enforce: billing.enforce, org: req.ctx.org, kind: 'members', current: await store.count(`organizations/${orgId}/members`) });
 
     let created;
     try {

@@ -40,8 +40,8 @@ const ORGANIZATION_TYPES = [
   'school', 'hospital', 'shop', 'company', 'hotel', 'church', 'ngo', 'other',
 ];
 
-// The catalog of modules an organization can switch on. For now this is the switch
-// and its security; the data screens for each module come in later slices.
+// The catalog of modules an organization can switch on. What each module stores is defined
+// in moduleSchemas.js.
 const MODULES = {
   students_and_classes: { name: 'Students & Classes', description: 'Students, classes, results', suggestedFor: ['school'] },
   patients_and_appointments: { name: 'Patients & Appointments', description: 'Patient records and bookings', suggestedFor: ['hospital'] },

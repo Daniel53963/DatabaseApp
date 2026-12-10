@@ -9,7 +9,9 @@ const { authenticate, tenant, requirePermission } = require('../middleware/acces
 
 const toggleSchema = z.object({ enabled: z.boolean() }).strict();
 
-module.exports = function moduleRoutes({ store, auth }) {
+const { assertWithin } = require('../plans');
+
+module.exports = function moduleRoutes({ store, auth, billing = {} }) {
   const router = express.Router();
   const base = [authenticate(auth), tenant(store)];
 
@@ -28,6 +30,9 @@ module.exports = function moduleRoutes({ store, auth }) {
 
     await store.transaction(async (tx) => {
       const org = await tx.get(`organizations/${orgId}`);
+      if (enabled && !(org.modules || []).includes(moduleId)) {
+        await assertWithin(AppError, { enforce: billing.enforce, org, kind: 'modules', current: (org.modules || []).length });
+      }
       const set = new Set(org.modules || []);
       if (enabled) set.add(moduleId); else set.delete(moduleId);
       tx.update(`organizations/${orgId}`, { modules: [...set].sort() });

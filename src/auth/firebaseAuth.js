@@ -31,7 +31,7 @@ class FirebaseAuth {
     try {
       // `true` also rejects tokens whose sessions were revoked (e.g. a deactivated member).
       const decoded = await this.auth.verifyIdToken(token, true);
-      return { uid: decoded.uid, email: decoded.email || '' };
+      return { uid: decoded.uid, email: decoded.email || '', emailVerified: decoded.email_verified === true };
     } catch {
       throw new AppError(401, 'INVALID_TOKEN', 'Invalid or expired sign-in.');
     }

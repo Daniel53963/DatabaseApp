@@ -50,13 +50,17 @@ function createApp({ store, auth, config = {} }) {
     allowedHeaders: ['Authorization', 'Content-Type'],
     maxAge: 600,
   }));
-  app.use(express.json({ limit: '10kb' }));
+  // Bulk import sends many rows at once, so that one route gets a larger (still limited) body size.
+  app.use('/api/v1/records', (req, res, next) => (req.method === 'POST' && req.path.endsWith('/import')
+    ? express.json({ limit: '200kb' })(req, res, next) : next()));
+  // rawBody is kept only so the payment webhook signature can be checked.
+  app.use(express.json({ limit: '10kb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
   const rl = config.rateLimits || {};
   app.use(limiter({ windowMs: 15 * 60 * 1000, limit: rl.global ?? 600 }));
   const limiters = { register: limiter({ windowMs: 60 * 60 * 1000, limit: rl.register ?? 10 }) };
 
-  const deps = { store, auth, limiters };
+  const deps = { store, auth, limiters, billing: config.billing || {}, requireVerifiedEmail: Boolean(config.requireVerifiedEmail) };
   const api = express.Router();
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
   api.use(require('./routes/me')(deps));
@@ -66,6 +70,8 @@ function createApp({ store, auth, config = {} }) {
   api.use(require('./routes/modules')(deps));
   api.use(require('./routes/records')(deps));
   api.use(require('./routes/reports')(deps));
+  api.use(require('./routes/trash')(deps));
+  api.use(require('./routes/billing')(deps));
   api.use(require('./routes/audit')(deps));
   api.use(require('./routes/platform')(deps));
   app.use('/api/v1', api);

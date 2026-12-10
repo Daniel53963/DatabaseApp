@@ -21,11 +21,14 @@ function publicOrg(orgId, org) {
   return { id: orgId, name: org.name, type: org.type, status: org.status, modules: org.modules, createdAt: org.createdAt };
 }
 
-module.exports = function organizationRoutes({ store, auth, limiters }) {
+module.exports = function organizationRoutes({ store, auth, limiters, requireVerifiedEmail }) {
   const router = express.Router();
 
   // Register a new organization. The caller becomes its first administrator.
   router.post('/organizations', limiters.register, authenticate(auth), async (req, res) => {
+    if (requireVerifiedEmail && !req.user.emailVerified) {
+      throw new AppError(403, 'EMAIL_NOT_VERIFIED', 'Please verify your email address first. We sent you a link.');
+    }
     const body = parse(createSchema, req.body);
     const { uid, email } = req.user;
     const orgId = randomUUID();

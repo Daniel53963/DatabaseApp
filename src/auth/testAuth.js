@@ -7,6 +7,9 @@ class TestAuth {
   constructor() {
     this.users = new Map(); // uid -> { email, claims, revokedAt }
     this.nextId = 1;
+    this.sentEmails = []; // addresses we "emailed", for tests
+    this.emailsWork = true;
+    this.unverified = new Set(); // uids whose email is not verified (tests)
   }
 
   tokenFor(uid, email = `${uid}@example.com`) {
@@ -18,7 +21,7 @@ class TestAuth {
     if (parts[0] !== 'test' || parts.length < 3) throw new AppError(401, 'INVALID_TOKEN', 'Invalid or expired sign-in.');
     const [, uid, ...rest] = parts;
     if (this.users.get(uid)?.disabled) throw new AppError(401, 'INVALID_TOKEN', 'Invalid or expired sign-in.');
-    return { uid, email: rest.join(':') };
+    return { uid, email: rest.join(':'), emailVerified: !this.unverified.has(uid) };
   }
 
   async createUser({ email }) {
@@ -35,6 +38,11 @@ class TestAuth {
   }
 
   async deleteUser(uid) { this.users.delete(uid); }
+  async sendPasswordSetupEmail(email) {
+    if (!this.emailsWork) return false;
+    this.sentEmails.push(email);
+    return true;
+  }
   async generatePasswordResetLink(email) { return `https://example.test/reset?e=${encodeURIComponent(email)}`; }
 
   async setClaims(uid, claims) {

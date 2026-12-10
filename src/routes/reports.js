@@ -45,7 +45,9 @@ async function build(store, orgId, enabled) {
   return { generatedAt: new Date().toISOString(), modules };
 }
 
-function reportRoutes({ store, auth }) {
+const { effectivePlan, limitsFor } = require('../plans');
+
+function reportRoutes({ store, auth, billing = {} }) {
   const router = express.Router();
   const base = [authenticate(auth), tenant(store)];
 
@@ -56,9 +58,16 @@ function reportRoutes({ store, auth }) {
     const key = enabled.join(',');
     const cache = cacheFor(store);
     const hit = cache.get(orgId);
-    if (hit && hit.key === key && Date.now() - hit.at < TTL_MS) return res.json(hit.data);
-    const data = await build(store, orgId, enabled);
-    cache.set(orgId, { key, at: Date.now(), data });
+    let data;
+    if (hit && hit.key === key && Date.now() - hit.at < TTL_MS) data = hit.data;
+    else {
+      data = await build(store, orgId, enabled);
+      cache.set(orgId, { key, at: Date.now(), data });
+    }
+    // Plans without charts still get totals.
+    if (billing.enforce && !limitsFor(effectivePlan(org).id).charts) {
+      data = { ...data, chartsLocked: true, modules: data.modules.map((m) => ({ ...m, entities: m.entities.map((e) => ({ ...e, groups: [] })) })) };
+    }
     res.json(data);
   });
 
