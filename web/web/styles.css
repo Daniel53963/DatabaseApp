@@ -417,3 +417,9 @@ button.stat:hover { border-color: var(--field); }
   .module-tile { min-height: 170px; }
 }
 .section .module-tiles { padding-left: 0; padding-right: 0; }
+
+.platform .welcome { padding-top: 4px; }
+.stat.warn { border-left: 4px solid #D9822B; }
+.pad { padding: 14px 20px; }
+.platform .section.charts { padding-top: 12px; }
+.platform input[type=search] { margin-top: 8px; }

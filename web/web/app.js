@@ -1142,25 +1142,89 @@
   // ---------- Platform console (Datrix staff only; the server checks the role on every call) ----------
   async function renderPlatform() {
     const seq = ++navSeq;
-    const main = h('main', { class: 'page' }, pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')), ...skeleton());
+    const close = h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close');
+    const main = h('main', { class: 'page platform' }, pageHeadPlain('Platform', close), ...skeleton());
     setMode('app');
     root.replaceChildren(main);
     try {
-      const { organizations } = await api('GET', '/platform/organizations?limit=100');
+      const [ov, { organizations }] = await Promise.all([api('GET', '/platform/overview'), api('GET', '/platform/organizations?limit=100')]);
       if (!alive(seq)) return;
-      const canEdit = ['super_admin', 'support_admin'].includes(state.me.platformRole);
-      main.replaceChildren(
-        pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')),
-        h('div', { class: 'section' }, h('p', { class: 'muted' }, `${organizations.length} organization${organizations.length === 1 ? '' : 's'}. You see names and status only, never their members or records.`)),
-        h('ul', { class: 'list' }, organizations.map((o) => h('li', null, h(canEdit ? 'button' : 'div', { class: `item${o.status === 'active' ? '' : ' off'}`, type: canEdit ? 'button' : null, onclick: canEdit ? () => orgStatusSheet(o) : null },
+      const t = ov.totals;
+      const money = (kobo) => `₦${fmt(Math.round(kobo / 100))}`;
+      const kpi = (label, value, sub, tone) => h('div', { class: `card stat${tone ? ` ${tone}` : ''}` }, h('span', { class: 'stat-label' }, label), h('span', { class: 'stat-value' }, value), sub ? h('span', { class: 'stat-sub' }, sub) : null);
+      const chart = (title, items, kind, unit) => {
+        const data = items.filter((i) => i.count > 0);
+        const body = !data.length ? h('p', { class: 'muted' }, 'No data yet.')
+          : kind === 'donut' ? h('div', { class: 'donut-wrap' }, donut(data), h('ul', { class: 'legend' }, data.map((it, idx) => h('li', null, h('span', { class: `swatch c${idx % 8}`, 'aria-hidden': 'true' }), h('span', { class: 'bar-label' }, it.label), h('b', null, `${unit || ''}${fmt(it.count)}`)))))
+            : bars(items);
+        return h('section', { class: 'card chart' }, h('h3', null, title), body);
+      };
+      const canEdit = ['super_admin', 'support_admin', 'billing_admin'].includes(state.me.platformRole);
+      const search = h('input', { class: 'input', type: 'search', placeholder: 'Search organizations', 'aria-label': 'Search organizations' });
+      const list = h('ul', { class: 'list' });
+      const draw = () => {
+        const q = search.value.trim().toLowerCase();
+        const shown = organizations.filter((o) => !q || o.name.toLowerCase().includes(q) || typeLabel(o.type).toLowerCase().includes(q));
+        list.replaceChildren(...(shown.length ? shown.map((o) => h('li', null, h(canEdit ? 'button' : 'div', { class: `item${o.status === 'active' ? '' : ' off'}`, type: canEdit ? 'button' : null, onclick: canEdit ? () => orgSheetPlatform(o) : null },
           h('span', { class: `avatar ${hue(o.id)}`, 'aria-hidden': 'true' }, initials(o.name)),
-          h('span', { class: 'grow' }, h('div', { class: 't' }, o.name), h('div', { class: 's' }, typeLabel(o.type))),
-          h('span', { class: `chip${o.status === 'active' ? '' : ' muted'}` }, o.status === 'active' ? 'Active' : 'Suspended'))))));
+          h('span', { class: 'grow' }, h('div', { class: 't' }, o.name), h('div', { class: 's' }, `${typeLabel(o.type)} · ${planLabel(o.plan)}${o.planEnds ? ` until ${new Date(o.planEnds).toLocaleDateString('en-NG', { day: 'numeric', month: 'short' })}` : ''}`)),
+          h('span', { class: `chip${o.status === 'active' ? '' : ' muted'}` }, o.status === 'active' ? 'Active' : 'Suspended')))) : [h('li', { class: 'muted pad' }, 'No organizations match.')]));
+      };
+      search.addEventListener('input', draw);
+      draw();
+      const actLine = (r) => ({ 'organization.status_changed': `Organization ${r.meta?.to === 'suspended' ? 'suspended' : 'reactivated'}`, 'organization.plan_set': `Plan set to ${planLabel(r.meta?.planId)}` }[r.action] || r.action);
+      main.replaceChildren(...[
+        pageHeadPlain('Platform', close),
+        h('div', { class: 'welcome' }, h('h1', null, 'Control room'), h('p', { class: 'lede' }, `${t.organizations} organization${t.organizations === 1 ? '' : 's'}, ${t.paying} paying. You see names, plans and totals only, never members or records.`)),
+        h('div', { class: 'section' }, h('div', { class: 'stats' },
+          kpi('Organizations', fmt(t.organizations), `+${t.newThisWeek} this week`),
+          kpi('Paying', fmt(t.paying), `${t.onTrial} on trial · ${t.onFree} on Free`),
+          kpi('Expected monthly income', money(ov.money.mrrKobo), `Average ${money(ov.money.arpuKobo)} per paying`),
+          kpi('Collected so far', money(ov.money.collectedKobo)),
+          kpi('Ending within 7 days', fmt(t.expiringSoon), 'Paid plans to follow up', t.expiringSoon ? 'warn' : ''),
+          kpi('Unfinished checkouts', fmt(t.unfinishedCheckouts), 'Started paying, not completed', t.unfinishedCheckouts ? 'warn' : ''),
+          kpi('Lapsed to Free', fmt(t.lapsed), 'Trial or plan ended'),
+          kpi('Suspended', fmt(t.suspended)))),
+        h('div', { class: 'section charts' },
+          chart('Income by month (₦)', ov.incomeByMonth, 'bars'),
+          chart('Organizations by plan', ov.byPlan, 'donut'),
+          chart('Sign-ups by month', ov.signupsByMonth, 'bars'),
+          chart('Organizations by type', ov.byType.map((i) => ({ ...i, label: typeLabel(i.label) })), 'bars')),
+        h('div', { class: 'section' }, h('h2', null, 'Organizations'), search),
+        list,
+        h('div', { class: 'section' }, h('h2', null, 'Recent platform activity')),
+        h('ul', { class: 'list' }, ov.recent.length ? ov.recent.map((r) => h('li', null, h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, actLine(r)), h('div', { class: 's' }, new Date(r.at).toLocaleString('en-NG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))))) : [h('li', { class: 'muted pad' }, 'No staff actions yet.')]),
+        ov.sampleLimited ? h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Totals cover the first 1,000 organizations.')) : null,
+      ].filter(Boolean));
     } catch (e) {
-      main.replaceChildren(pageHeadPlain('Platform', h('button', { class: 'btn small outline', type: 'button', onclick: () => route() }, 'Close')), h('div', { class: 'empty-state' }, e.message));
+      main.replaceChildren(pageHeadPlain('Platform', close), h('div', { class: 'empty-state' }, e.message));
     }
   }
   const pageHeadPlain = (title, action) => h('div', { class: 'page-head' }, h('div', null, h('h1', null, title)), action || null);
+  const planLabel = (id) => ({ free: 'Free', trial: 'Trial', basic: 'Basic', pro: 'Pro', premium: 'Premium' }[id] || id || 'Trial');
+
+  // Staff actions on one organization: set a plan by hand, suspend or reactivate.
+  function orgSheetPlatform(o) {
+    const role = state.me.platformRole;
+    const canPlan = ['super_admin', 'billing_admin'].includes(role);
+    const canStatus = ['super_admin', 'support_admin'].includes(role);
+    openSheet(o.name, (close) => {
+      const plan = h('select', { class: 'input', 'aria-label': 'Plan' }, ['free', 'basic', 'pro', 'premium'].map((id) => h('option', { value: id, selected: id === o.plan ? true : null }, planLabel(id))));
+      const days = h('input', { class: 'input', type: 'number', min: '1', max: '3650', value: '30', inputmode: 'numeric', 'aria-label': 'Days' });
+      const save = h('button', { class: 'btn block', type: 'button' }, 'Set plan');
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        try { await api('PUT', `/platform/organizations/${encodeURIComponent(o.id)}/plan`, plan.value === 'free' ? { planId: 'free' } : { planId: plan.value, days: Number(days.value) || 30 }); close(); toast('Plan updated'); renderPlatform(); }
+        catch (e) { toast(e.message, true); save.disabled = false; }
+      });
+      const suspend = o.status === 'active';
+      return h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, `${typeLabel(o.type)} · ${planLabel(o.plan)}${o.planEnds ? ` until ${new Date(o.planEnds).toLocaleDateString('en-NG')}` : ''} · ${o.status}`),
+        canPlan ? h('div', { class: 'stack' }, h('label', { class: 'field' }, h('span', null, 'Plan'), plan), h('label', { class: 'field' }, h('span', null, 'Days (ignored for Free)'), days), save) : null,
+        canStatus ? h('button', { class: `btn ${suspend ? 'danger ' : 'outline '}block`, type: 'button', onclick: () => { close(); orgStatusSheet(o); } }, suspend ? 'Suspend organization' : 'Reactivate organization') : null,
+        h('button', { class: 'btn quiet block', type: 'button', onclick: close }, 'Close'));
+    });
+  }
 
   function orgStatusSheet(o) {
     const suspend = o.status === 'active';
