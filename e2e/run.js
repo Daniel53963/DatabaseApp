@@ -62,14 +62,14 @@ const assert = require('node:assert/strict');
   await page.click('button.choice:has-text("School")');
   await page.fill('input[autocomplete=name]', 'Chidex Owner');
   await page.click('button[type=submit]');
-  await page.waitForSelector('.hero');
+  await page.waitForSelector('.welcome');
   assert.equal(await page.evaluate(() => window.__pwned), undefined, 'XSS payload executed');
-  assert.equal(await page.textContent('.hero h1'), evil, 'org name shown literally');
+  assert.ok((await page.textContent('.welcome .org')).startsWith(evil), 'org name shown literally');
   await step('3-home-empty');
   // switch on module from suggested folder
-  await page.click('.folder.m-students_and_classes');
+  await page.click('.module-tile.m-students_and_classes');
   await page.click('.panel button:has-text("Switch on")');
-  await page.waitForSelector('.folder.m-students_and_classes:not(.empty)');
+  await page.waitForSelector('.module-tile.m-students_and_classes:not(.off)');
   await step('4-home-module');
   // members: add one
   await page.click('a.tab:has-text("Members")');
@@ -112,7 +112,7 @@ const assert = require('node:assert/strict');
 
   // ---- records: open module, linked pick-lists, add, search, edit, delete ----
   await page.click('a.tab:has-text("Home")');
-  await page.click('.folder.m-students_and_classes');
+  await page.click('.module-tile.m-students_and_classes');
   await page.waitForSelector('text=No students yet');
   await step('10-records-empty');
   // a student needs a department that exists: first, the empty pick-list explains itself
@@ -167,7 +167,7 @@ const assert = require('node:assert/strict');
   await page.click('.panel button:has-text("Reactivate")');
   await page.waitForSelector('.chip:has-text("Active")');
   await page.click('button:has-text("Close")');
-  await page.waitForSelector('.hero, .tabs');
+  await page.waitForSelector('.welcome, .tabs');
 
   // sign out then sign back in
   await page.click('a.tab:has-text("More")');
@@ -176,10 +176,10 @@ const assert = require('node:assert/strict');
   await page.fill('input[type=email]', 'chidex@example.com');
   await page.fill('input[type=password]', 'longenough1');
   await page.click('button[type=submit]');
-  await page.waitForSelector('.hero');
+  await page.waitForSelector('.welcome');
   // reload keeps session
   await page.reload();
-  await page.waitForSelector('.hero');
+  await page.waitForSelector('.welcome');
   // no horizontal scroll
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 0, 'horizontal overflow ' + overflow);
