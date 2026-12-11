@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+# Firebase service account keys must NEVER be committed
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+.firebase/
+mobile/android/
+shots/
