@@ -157,3 +157,8 @@ The icon is drawn from code: `design/glyph.svgfrag` and `scripts/make-icons.js` 
 ## v0.6: new organization home
 
 Welcome message with a one-line summary, big coloured module tiles with counts, and "At a glance" cards showing how many records were added in the last 7 days (`recent` in `/reports/overview`; the lookup is a Firestore count with a createdAt filter, tested only against the in-memory store).
+
+## v0.7: owner control room
+
+`GET /platform/overview` (any platform role) returns customer counts, paying/trial/free/lapsed, expected monthly income (sum of active paid plan prices), average per paying, income collected (from paid `paymentIntents`), sign-ups and income by month, plan and type breakdowns, and recent staff actions. The Platform console shows it, plus per-organization search, plan and a manage sheet (set plan by hand, suspend/reactivate). Platform staff see names, plans and totals only.
+Not built yet: coupons, broadcast messages, system alerts, failed-payment retries.
