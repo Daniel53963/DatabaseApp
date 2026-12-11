@@ -14,6 +14,7 @@ const caches = new WeakMap();
 const cacheFor = (store) => { if (!caches.has(store)) caches.set(store, new Map()); return caches.get(store); };
 
 async function build(store, orgId, enabled) {
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
   const modules = [];
   for (const moduleId of enabled) {
     if (!Object.hasOwn(MODULE_ENTITIES, moduleId)) continue;
@@ -21,6 +22,8 @@ async function build(store, orgId, enabled) {
     for (const [entityId, def] of Object.entries(MODULE_ENTITIES[moduleId])) {
       const collection = `organizations/${orgId}/rec_${moduleId}_${entityId}`;
       const total = await store.count(collection);
+      // New records in the last 7 days. If this lookup ever fails the rest of the report still works.
+      const recent = total > 0 ? await store.count(collection, [['createdAt', '>=', weekAgo]]).catch(() => null) : 0;
       const needsRows = total > 0 && ((def.groupBy && def.groupBy.length) || def.sum);
       const rows = needsRows ? await store.list(collection, { orderBy: ['createdAt', 'desc'], limit: SAMPLE }) : [];
       const groups = (def.groupBy || []).map((key) => {
@@ -38,7 +41,7 @@ async function build(store, orgId, enabled) {
       }).filter((g) => g.items.length && !(g.items.length === 1 && g.items[0].label === 'Not set')); // a chart of only "Not set" says nothing
       let sum = null;
       if (def.sum) sum = { label: def.sum.label, value: rows.reduce((n, r) => n + (Number(r[def.sum.key]) || 0), 0) };
-      entities.push({ id: entityId, label: def.label, plural: def.plural, total, sum, groups, sampled: needsRows && total > SAMPLE ? SAMPLE : null });
+      entities.push({ id: entityId, label: def.label, plural: def.plural, total, recent, sum, groups, sampled: needsRows && total > SAMPLE ? SAMPLE : null });
     }
     modules.push({ id: moduleId, name: MODULES[moduleId].name, entities });
   }

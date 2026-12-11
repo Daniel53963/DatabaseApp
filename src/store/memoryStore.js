@@ -62,8 +62,9 @@ class MemoryStore {
       rows.push({ id, ...structuredClone(data) });
     }
     for (const [field, op, value] of where) {
-      if (op !== '==') throw new Error('Only == filters are supported.');
-      rows = rows.filter((r) => r[field] === value);
+      if (op === '==') rows = rows.filter((r) => r[field] === value);
+      else if (op === '>=') rows = rows.filter((r) => r[field] >= value);
+      else throw new Error('Only == and >= filters are supported.');
     }
     if (orderBy) {
       const [field, dir = 'asc'] = orderBy;
@@ -72,7 +73,7 @@ class MemoryStore {
     return limit ? rows.slice(0, limit) : rows;
   }
 
-  async count(collection) { return (await this.list(collection)).length; }
+  async count(collection, where = []) { return (await this.list(collection, { where })).length; }
 
   transaction(fn) {
     const run = async () => {

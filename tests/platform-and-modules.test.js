@@ -127,3 +127,31 @@ test('FirebaseAuth email sender calls Firebase correctly and never throws', asyn
   assert.equal(await broken.sendPasswordSetupEmail('a@b.co'), false);
   assert.equal(await new FirebaseAuth({}, { fetchImpl: async () => { throw new Error('should not be called'); } }).sendPasswordSetupEmail('a@b.co'), false);
 });
+
+test('platform overview counts customers, plans and income without exposing records', async () => {
+  const { setup } = require('./helpers');
+  const t = setup();
+  const a = await t.makeOrg('o1');
+  const b = await t.makeOrg('o2');
+  await t.makeOrg('o3');
+  await t.store.set('platformAdmins/root', { role: 'super_admin' });
+  await t.store.update(`organizations/${a}`, { plan: { id: 'pro', expiresAt: new Date(Date.now() + 3 * 86400000).toISOString() } });
+  await t.store.update(`organizations/${b}`, { status: 'suspended', plan: { id: 'free', expiresAt: null } });
+  await t.store.set('paymentIntents/x1', { orgId: a, planId: 'pro', amountKobo: 1500000, status: 'paid', paidAt: new Date().toISOString() });
+  await t.store.set('paymentIntents/x2', { orgId: a, planId: 'pro', amountKobo: 1500000, status: 'pending' });
+  const res = await t.as('root').get('/platform/overview');
+  assert.equal(res.status, 200);
+  const { totals, money } = res.body;
+  assert.equal(totals.organizations, 3);
+  assert.equal(totals.paying, 1);
+  assert.equal(totals.suspended, 1);
+  assert.equal(totals.onTrial, 1);
+  assert.equal(totals.expiringSoon, 1);
+  assert.equal(totals.unfinishedCheckouts, 1);
+  assert.equal(money.mrrKobo, 1500000);
+  assert.equal(money.collectedKobo, 1500000);
+  assert.equal(res.body.incomeByMonth.at(-1).count, 15000);
+  assert.equal(res.body.signupsByMonth.at(-1).count, 3);
+  assert.equal(JSON.stringify(res.body).includes('@'), false); // no emails or member details
+  assert.equal((await t.as('o1').get('/platform/overview')).status, 403);
+});

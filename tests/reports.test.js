@@ -97,3 +97,17 @@ test('a chart where nothing is filled in is left out', async () => {
   assert.equal(st.total, 1);
   assert.deepEqual(st.groups, []);
 });
+
+test('reports show how many records are new this week', async () => {
+  const { setup } = require('./helpers');
+  const t = setup();
+  const orgId = await t.makeOrg('w1');
+  await t.as('w1').put('/modules/students_and_classes', { enabled: true });
+  const coll = `organizations/${orgId}/rec_students_and_classes_departments`;
+  await t.store.set(`${coll}/old`, { name: 'Old', createdAt: new Date(Date.now() - 30 * 86400000).toISOString() });
+  await t.store.set(`${coll}/new`, { name: 'New', createdAt: new Date().toISOString() });
+  const rep = await t.as('w1').get('/reports/overview');
+  const dep = rep.body.modules[0].entities.find((e) => e.id === 'departments');
+  assert.equal(dep.total, 2);
+  assert.equal(dep.recent, 1);
+});

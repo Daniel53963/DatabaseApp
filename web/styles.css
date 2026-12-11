@@ -385,3 +385,41 @@ button.stat:hover { border-color: var(--field); }
   .item { break-inside: avoid; }
 }
 .section.row-actions { flex-wrap: wrap; }
+
+/* Home: welcome header, coloured module tiles, trend cards */
+.welcome { padding: 28px 20px 8px; }
+.welcome .org { color: var(--ink-2); font-size: 15px; }
+.welcome h1 { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.08; margin: 6px 0 10px; overflow-wrap: anywhere; }
+.welcome .lede { color: var(--ink-2); font-size: 16px; line-height: 1.45; max-width: 60ch; margin: 0 0 12px; }
+.welcome .facts { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { display: inline-block; padding: 5px 12px; border-radius: 99px; background: var(--field-soft); color: var(--field); font-weight: 650; font-size: 14px; }
+.module-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 20px; }
+.module-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 148px; padding: 16px; border: 0; border-radius: 20px; background: var(--tab); color: #fff; text-align: left; font: inherit; cursor: pointer; box-shadow: 0 6px 16px -8px var(--tab); }
+.module-tile strong { font-size: 18px; line-height: 1.15; font-weight: 750; }
+.module-tile .tile-sub { font-size: 13.5px; opacity: .92; line-height: 1.3; }
+.tile-icon { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: auto; border-radius: 14px; background: rgba(255, 255, 255, .2); }
+.tile-icon svg { width: 26px; height: 26px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.module-tile.off { background: transparent; color: var(--ink); border: 2px dashed var(--line); box-shadow: none; }
+.module-tile.off .tile-icon { background: var(--field-soft); }
+.module-tile.off .tile-icon svg { stroke: var(--tab); }
+.module-tile.off .tile-sub { color: var(--tab); font-weight: 650; opacity: 1; }
+.module-tile:focus-visible, .stat:focus-visible { outline: 3px solid var(--field); outline-offset: 2px; }
+.trend { font-size: 13px; font-weight: 650; }
+.trend.up { color: #17803D; }
+.trend.flat { color: var(--ink-3); }
+@media (prefers-color-scheme: dark) { .trend.up { color: #5BD487; } }
+.stat.m-students_and_classes, .stat.m-patients_and_appointments, .stat.m-inventory_and_sales, .stat.m-rooms_and_bookings,
+.stat.m-members_and_giving, .stat.m-projects_and_donors, .stat.m-staff_and_payroll, .stat.m-attendance { border-top: 4px solid var(--tab); }
+@media (min-width: 900px) {
+  .welcome { padding: 40px 32px 12px; }
+  .welcome h1 { font-size: 44px; }
+  .module-tiles { padding: 0 32px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+  .module-tile { min-height: 170px; }
+}
+.section .module-tiles { padding-left: 0; padding-right: 0; }
+
+.platform .welcome { padding-top: 4px; }
+.stat.warn { border-left: 4px solid #D9822B; }
+.pad { padding: 14px 20px; }
+.platform .section.charts { padding-top: 12px; }
+.platform input[type=search] { margin-top: 8px; }

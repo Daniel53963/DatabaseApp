@@ -50,8 +50,8 @@ class FirestoreStore {
   }
 
   // Counts documents on the server without downloading them (cheap).
-  async count(collection) {
-    const snap = await this.db.collection(collection).count().get();
+  async count(collection, where = []) {
+    const snap = await buildQuery(this.db, collection, { where }).count().get();
     return snap.data().count;
   }
 
