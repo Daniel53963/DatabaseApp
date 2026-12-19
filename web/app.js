@@ -1203,10 +1203,32 @@
         h('div', { class: 'section' }, h('h2', null, 'Recent platform activity')),
         h('ul', { class: 'list' }, ov.recent.length ? ov.recent.map((r) => h('li', null, h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, actLine(r)), h('div', { class: 's' }, new Date(r.at).toLocaleString('en-NG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))))) : [h('li', { class: 'muted pad' }, 'No staff actions yet.')]),
         ov.sampleLimited ? h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Totals cover the first 1,000 organizations.')) : null,
+        state.me.platformRole === 'super_admin' ? h('div', { class: 'section' }, h('h2', null, 'Data'), h('button', { class: 'item', type: 'button', onclick: migrationSheet }, h('span', { class: 'grow' }, h('div', { class: 't' }, 'Move data to PostgreSQL'), h('div', { class: 's' }, 'Practice run first. Nothing is saved until you confirm.')))) : null,
       ].filter(Boolean));
     } catch (e) {
       main.replaceChildren(pageHeadPlain('Platform', close), h('div', { class: 'empty-state' }, e.message));
     }
+  }
+  function migrationSheet() {
+    openSheet('Move data to PostgreSQL', (close) => {
+      const out = h('pre', { class: 'report' }, 'Checking…');
+      const practice = h('button', { class: 'btn block', type: 'button' }, 'Practice run (saves nothing)');
+      const real = h('button', { class: 'btn block danger', type: 'button', hidden: true }, 'Save for real');
+      const go = async (commit) => {
+        const body = commit ? { commit: true, confirm: window.prompt('Type MOVE MY DATA to save for real.') || '' } : { commit: false };
+        if (commit && body.confirm !== 'MOVE MY DATA') return;
+        practice.disabled = true; real.disabled = true; out.textContent = 'Working… this can take a minute.';
+        try {
+          const r = await api('POST', '/platform/migration', body);
+          out.textContent = r.text; real.hidden = !(r.ok && !r.committed);
+          if (r.committed) toast('Data saved to PostgreSQL');
+        } catch (e) { out.textContent = e.message; } finally { practice.disabled = false; real.disabled = false; }
+      };
+      practice.addEventListener('click', () => go(false));
+      real.addEventListener('click', () => go(true));
+      api('GET', '/platform/migration').then((s) => { out.textContent = s.available ? 'Ready. Start with a practice run.' : 'Not set up yet: DATABASE_URL is missing, or the app already uses PostgreSQL.'; practice.hidden = !s.available; }).catch((e) => { out.textContent = e.message; });
+      return h('div', { class: 'stack' }, out, practice, real, h('button', { class: 'btn quiet block', type: 'button', onclick: close }, 'Close'));
+    });
   }
   const pageHeadPlain = (title, action) => h('div', { class: 'page-head' }, h('div', null, h('h1', null, title)), action || null);
   const planLabel = (id) => ({ free: 'Free', trial: 'Trial', basic: 'Basic', pro: 'Pro', premium: 'Premium' }[id] || id || 'Trial');
