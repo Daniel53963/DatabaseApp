@@ -423,4 +423,3 @@ button.stat:hover { border-color: var(--field); }
 .pad { padding: 14px 20px; }
 .platform .section.charts { padding-top: 12px; }
 .platform input[type=search] { margin-top: 8px; }
-.report { white-space: pre-wrap; word-break: break-word; font: 12px/1.5 ui-monospace, Menlo, monospace; background: var(--surface-2, #f4f4f5); border-radius: 10px; padding: 12px; max-height: 50vh; overflow: auto; margin: 0; }

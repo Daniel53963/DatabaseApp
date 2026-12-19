@@ -576,20 +576,32 @@
         inputs.map(({ f, el }) => h('label', { class: 'field', for: el.id }, h('span', null, f.label + (f.required ? ' *' : '')), el,
           f.type === 'ref' ? (hints[f.key] = h('small', { hidden: true })) : null)),
         writable ? h('div', { class: 'stack' }, save) : h('p', { class: 'muted' }, 'Your role can view records but not change them.'));
-      // Fill each pick-list from the records of the type it links to.
+      // Fill each pick-list from the records of the type it links to. Each choice is one record (by id), so
+      // two records with the same name can be told apart.
       for (const { f, el } of inputs.filter((i) => i.f.type === 'ref')) {
         const target = mod.entities[f.ref];
-        api('GET', `/records/${mod.id}/${f.ref}/options`).then(({ options }) => {
+        el.dataset.currentId = record?.[`${f.key}Id`] || '';
+        api('GET', `/records/${mod.id}/${f.ref}/options`).then(({ items, options }) => {
           const current = el.dataset.current;
-          const list = current && !options.includes(current) ? [current, ...options] : options;
-          el.replaceChildren(h('option', { value: '' }, f.required ? 'Choose\u2026' : 'Not set'), ...list.map((o) => h('option', { value: o }, o)));
-          el.value = current;
-          if (!options.length) {
+          const list = items || options.map((label) => ({ id: label, label, hint: '' }));
+          el._labels = Object.fromEntries(list.map((i) => [i.id, i.label]));
+          const sameName = list.filter((i) => i.label === current);
+          let selected = '';
+          if (el.dataset.currentId && el._labels[el.dataset.currentId]) selected = el.dataset.currentId;
+          else if (sameName.length === 1) selected = sameName[0].id;
+          const keep = current && !selected; // an old link we cannot match to exactly one record: leave it alone unless changed
+          el.replaceChildren(
+            h('option', { value: '' }, f.required ? 'Choose\u2026' : 'Not set'),
+            keep ? h('option', { value: '__keep' }, sameName.length > 1 ? `${current} (more than one match: choose one)` : `${current} (old link)`) : null,
+            ...list.map((i) => h('option', { value: i.id }, i.hint ? `${i.label} (${i.hint})` : i.label)));
+          el.value = keep ? '__keep' : selected;
+          if (!list.length) {
             hints[f.key].replaceChildren(`No ${target.plural.toLowerCase()} yet. `, h('a', { href: `#/m/${mod.id}/${f.ref}`, onclick: close }, `Add ${target.plural.toLowerCase()} first`));
             hints[f.key].hidden = false;
           }
         }).catch(() => {
-          el.replaceChildren(h('option', { value: el.dataset.current }, el.dataset.current || 'Could not load the list'));
+          el.replaceChildren(h('option', { value: '__keep' }, el.dataset.current || 'Could not load the list'));
+          el.value = '__keep';
         });
       }
       form.addEventListener('submit', async (e) => {
@@ -597,6 +609,12 @@
         err.hidden = true;
         const body = {};
         for (const { f, el } of inputs) {
+          if (f.type === 'ref') {
+            if (el.value === '__keep') continue; // unchanged old link
+            if (!el.value) { if (f.required) { err.textContent = `${f.label} is required.`; err.hidden = false; el.focus(); return; } if (editing) body[f.key] = ''; continue; }
+            body[f.key] = el._labels?.[el.value] ?? el.value; body[`${f.key}Id`] = el.value;
+            continue;
+          }
           const v = el.value.trim();
           if (f.required && !v) { err.textContent = `${f.label} is required.`; err.hidden = false; el.focus(); return; }
           if (f.type === 'number') { if (v !== '') body[f.key] = Number(v); else if (editing && !f.required) body[f.key] = null; }
@@ -639,15 +657,25 @@
     }
     const entityId = Object.hasOwn(mod.entities, entityParam) ? entityParam : Object.keys(mod.entities)[0];
     const def = mod.entities[entityId];
-    const { records, limit } = await api('GET', `/records/${mod.id}/${entityId}`);
+    const PAGE = 50;
+    let records = []; let cursor = null; let truncated = false; let q = ''; let loadSeq = 0;
+    const fetchPage = async (reset) => {
+      const params = new URLSearchParams({ limit: String(PAGE) });
+      if (!reset && cursor) params.set('cursor', cursor);
+      if (q) params.set('q', q);
+      return api('GET', `/records/${mod.id}/${entityId}?${params}`);
+    };
+    const first = await fetchPage(true);
     if (!alive(seq)) return;
+    records = first.records; cursor = first.nextCursor; truncated = !!first.truncated;
 
     const search = h('input', { class: 'input', type: 'search', placeholder: `Search ${def.plural.toLowerCase()}`, 'aria-label': 'Search', autocomplete: 'off' });
     const list = h('ul', { class: 'list' });
+    const status = h('p', { class: 'muted' });
+    const moreBtn = h('button', { class: 'btn block quiet', type: 'button', hidden: true });
+    const empty = h('div', { class: 'empty-state' });
     const draw = () => {
-      const q = search.value.trim().toLowerCase();
-      const shown = q ? records.filter((r) => def.fields.some((f) => String(r[f.key] ?? '').toLowerCase().includes(q))) : records;
-      list.replaceChildren(...shown.map((r) => {
+      list.replaceChildren(...records.map((r) => {
         const title = cellText(def, def.title, r) || '(no name)';
         const sub = cellText(def, def.subtitle, r);
         return h('li', null, h('button', { class: 'item', type: 'button', onclick: () => recordSheet(mod, entityId, r) },
@@ -655,13 +683,31 @@
           h('span', { class: 'grow' }, h('div', { class: 't' }, title), sub ? h('div', { class: 's' }, sub) : null),
           h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')));
       }));
-      empty.hidden = shown.length > 0;
-      empty.replaceChildren(...(records.length
-        ? [h('strong', null, 'No matches')]
+      empty.hidden = records.length > 0;
+      empty.replaceChildren(...(q
+        ? [h('strong', null, 'No matches'), truncated ? 'Looked through the newest 2,000 records.' : '']
         : [h('strong', null, `No ${def.plural.toLowerCase()} yet`), can('records.write') ? `Tap Add to create the first ${def.label.toLowerCase()}.` : 'Nothing has been added yet.']));
+      moreBtn.hidden = !cursor;
+      moreBtn.textContent = q ? (truncated ? 'Search older records' : 'Show more matches') : 'Show more';
+      status.hidden = !records.length;
+      status.textContent = q ? `${records.length} match${records.length === 1 ? '' : 'es'} so far` : `Showing ${records.length}${cursor ? ', newest first' : ''}`;
     };
-    const empty = h('div', { class: 'empty-state' });
-    search.addEventListener('input', draw);
+    const run = async (reset) => {
+      const mine = ++loadSeq;
+      moreBtn.disabled = true;
+      try {
+        const r = await fetchPage(reset);
+        if (mine !== loadSeq || !alive(seq)) return;
+        records = reset ? r.records : records.concat(r.records); cursor = r.nextCursor; truncated = !!r.truncated;
+        draw();
+      } catch (e) { toast(e.message, true); } finally { moreBtn.disabled = false; }
+    };
+    moreBtn.addEventListener('click', () => run(false));
+    let timer;
+    search.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { const next = search.value.trim().length >= 2 ? search.value.trim() : ''; if (next !== q) { q = next; run(true); } }, 300);
+    });
     const importBtn = can('records.write') ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => importSheet(mod, entityId, def) }, 'Import') : null;
     const printBtn = h('button', { class: 'btn small ghost', type: 'button', onclick: () => window.print() }, 'Print');
     const exportBtn = h('button', { class: 'btn small ghost', type: 'button', onclick: () => exportCsv(mod.id, entityId) }, 'Export');
@@ -677,7 +723,7 @@
       h('div', { class: 'section' }, search),
       list,
       h('div', { class: 'section' }, empty),
-      records.length >= limit ? h('div', { class: 'section' }, h('p', { class: 'muted' }, `Showing the newest ${limit}. Use search to find older ones.`)) : null,
+      h('div', { class: 'section' }, status, moreBtn),
     ].filter(Boolean));
     draw();
   }
@@ -966,47 +1012,94 @@
     return rows;
   }
 
+  // Lower-case letters and digits only, so "Full Name", "full_name" and "FULLNAME" all compare equal.
+  const norm = (t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '');
+  // Best guess of which field a spreadsheet column is meant for. The person can change every guess.
+  function guessField(def, heading, taken) {
+    const n = norm(heading);
+    if (!n) return null;
+    const free = def.fields.filter((f) => !taken.has(f.key));
+    return free.find((f) => norm(f.label) === n || norm(f.key) === n)
+      || free.find((f) => n.length >= 3 && (norm(f.label).includes(n) || n.includes(norm(f.label)))) || null;
+  }
+
   function importSheet(mod, entityId, def) {
     openSheet(`Import ${def.plural.toLowerCase()}`, (close) => {
       const out = h('div', { class: 'stack' });
       const file = h('input', { class: 'input', type: 'file', accept: '.csv,text/csv', 'aria-label': 'Choose a CSV file' });
-      const labels = def.fields.map((f) => f.label).join(', ');
       file.addEventListener('change', async () => {
         const f = file.files[0];
         if (!f) return;
         if (f.size > 1000000) { out.replaceChildren(h('div', { class: 'form-error' }, 'That file is too large. Keep it under 1 MB.')); return; }
         const [head, ...body] = parseCsv(await f.text());
-        const cols = (head || []).map((x) => {
-          const k = x.trim().toLowerCase();
-          return def.fields.find((fl) => fl.label.toLowerCase() === k || fl.key.toLowerCase() === k) || null;
+        if (!head || !body.length) { out.replaceChildren(h('div', { class: 'form-error' }, 'The file needs a first row with column names and at least one row of data.')); return; }
+        const taken = new Set();
+        const map = head.map((x) => { const g = guessField(def, x, taken); if (g) taken.add(g.key); return g ? g.key : ''; });
+        showMapping(head, body, map);
+      });
+
+      // Step 2: check which column goes where, look at a preview, then import.
+      function showMapping(head, body, map) {
+        const selects = head.map((name, i) => {
+          const sel = h('select', { class: 'select', 'aria-label': `Where does "${name}" go?` },
+            h('option', { value: '' }, 'Skip this column'),
+            def.fields.map((fl) => h('option', { value: fl.key }, fl.label + (fl.required ? ' *' : ''))));
+          sel.value = map[i];
+          sel.addEventListener('change', () => { map[i] = sel.value; refresh(); });
+          return sel;
         });
-        if (!cols.some(Boolean)) { out.replaceChildren(h('div', { class: 'form-error' }, `No matching column names. Use these in the first row: ${labels}`)); return; }
-        const rows = body.map((cells) => {
+        const note = h('div', { class: 'stack' });
+        const preview = h('ul', { class: 'muted' });
+        const go = h('button', { class: 'btn block', type: 'button' }, 'Import');
+        const rowObject = (cells) => {
           const o = {};
-          cols.forEach((fl, i) => {
+          map.forEach((key, i) => {
+            const fl = def.fields.find((x) => x.key === key);
             const v = (cells[i] ?? '').trim();
             if (!fl || v === '') return;
             o[fl.key] = fl.type === 'number' ? Number(v.replace(/,/g, '')) : v;
           });
           return o;
+        };
+        function refresh() {
+          const used = map.filter(Boolean);
+          const dupes = [...new Set(used.filter((k, i) => used.indexOf(k) !== i))].map((k) => def.fields.find((x) => x.key === k).label);
+          const missing = def.fields.filter((fl) => fl.required && !used.includes(fl.key)).map((fl) => fl.label);
+          note.replaceChildren(
+            dupes.length ? h('div', { class: 'form-error' }, `More than one column goes to: ${dupes.join(', ')}. Skip one of them.`) : null,
+            missing.length ? h('div', { class: 'form-error' }, `Still needed: ${missing.join(', ')}. Choose a column for each.`) : null,
+            !used.length ? h('div', { class: 'form-error' }, 'No column is matched yet.') : null);
+          preview.replaceChildren(...body.slice(0, 3).map((cells, n) => h('li', null, `Row ${n + 1}: `, Object.entries(rowObject(cells)).map(([k, v]) => `${def.fields.find((x) => x.key === k).label}: ${v}`).join(' · ') || '(empty)')));
+          go.disabled = Boolean(dupes.length || missing.length || !used.length);
+          go.textContent = `Import ${body.length} row${body.length === 1 ? '' : 's'}`;
+        }
+        go.addEventListener('click', async () => {
+          const rows = body.map(rowObject);
+          go.disabled = true;
+          let created = 0; const problems = [];
+          const progress = h('p', { class: 'muted' }, 'Starting…');
+          out.replaceChildren(progress);
+          try {
+            for (let i = 0; i < rows.length; i += 100) {
+              progress.textContent = `Importing ${Math.min(i + 100, rows.length)} of ${rows.length}…`;
+              const r = await api('POST', `/records/${mod.id}/${entityId}/import`, { rows: rows.slice(i, i + 100) });
+              created += r.created;
+              r.errors.forEach((e) => problems.push(`Row ${i + e.row + 1}: ${e.message}`));
+            }
+          } catch (e) { problems.push(e.message); }
+          out.replaceChildren(
+            h('p', null, `${created} added.${problems.length ? ` ${problems.length} skipped:` : ''}`),
+            problems.length ? h('ul', { class: 'muted' }, problems.slice(0, 8).map((p) => h('li', null, p)), problems.length > 8 ? h('li', null, `…and ${problems.length - 8} more`) : null) : null,
+            h('button', { class: 'btn block', type: 'button', onclick: () => { close(); renderApp(); } }, 'Done'));
         });
-        out.replaceChildren(h('p', { class: 'muted' }, `Importing ${rows.length} row${rows.length === 1 ? '' : 's'}…`));
-        let created = 0;
-        const problems = [];
-        try {
-          for (let i = 0; i < rows.length; i += 100) {
-            const r = await api('POST', `/records/${mod.id}/${entityId}/import`, { rows: rows.slice(i, i + 100) });
-            created += r.created;
-            r.errors.forEach((e) => problems.push(`Row ${i + e.row + 1}: ${e.message}`));
-          }
-        } catch (e) { problems.push(e.message); }
         out.replaceChildren(
-          h('p', null, `${created} added.${problems.length ? ` ${problems.length} skipped:` : ''}`),
-          problems.length ? h('ul', { class: 'muted' }, problems.slice(0, 8).map((p) => h('li', null, p))) : null,
-          h('button', { class: 'btn block', type: 'button', onclick: () => { close(); renderApp(); } }, 'Done'));
-      });
+          h('p', { class: 'muted' }, 'Check where each column of your file should go. Fields marked * are needed.'),
+          h('div', { class: 'stack' }, head.map((name, i) => h('label', { class: 'field' }, h('span', null, name || `Column ${i + 1}`), selects[i]))),
+          h('p', { class: 'muted' }, 'Preview of the first rows:'), preview, note, go);
+        refresh();
+      }
       return h('div', { class: 'stack' },
-        h('p', { class: 'muted' }, `Choose a CSV file (save your sheet as CSV from Excel or Google Sheets). The first row must name the columns: ${labels}. Linked fields must match an existing record exactly.`),
+        h('p', { class: 'muted' }, 'Choose a CSV file (save your sheet as CSV from Excel or Google Sheets). The first row should hold the column names. Next you will see where each column goes before anything is added. Linked fields must match an existing record exactly.'),
         file, out);
     });
   }
@@ -1203,32 +1296,10 @@
         h('div', { class: 'section' }, h('h2', null, 'Recent platform activity')),
         h('ul', { class: 'list' }, ov.recent.length ? ov.recent.map((r) => h('li', null, h('div', { class: 'item' }, h('span', { class: 'grow' }, h('div', { class: 't' }, actLine(r)), h('div', { class: 's' }, new Date(r.at).toLocaleString('en-NG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))))) : [h('li', { class: 'muted pad' }, 'No staff actions yet.')]),
         ov.sampleLimited ? h('div', { class: 'section' }, h('p', { class: 'muted' }, 'Totals cover the first 1,000 organizations.')) : null,
-        state.me.platformRole === 'super_admin' ? h('div', { class: 'section' }, h('h2', null, 'Data'), h('button', { class: 'item', type: 'button', onclick: migrationSheet }, h('span', { class: 'grow' }, h('div', { class: 't' }, 'Move data to PostgreSQL'), h('div', { class: 's' }, 'Practice run first. Nothing is saved until you confirm.')))) : null,
       ].filter(Boolean));
     } catch (e) {
       main.replaceChildren(pageHeadPlain('Platform', close), h('div', { class: 'empty-state' }, e.message));
     }
-  }
-  function migrationSheet() {
-    openSheet('Move data to PostgreSQL', (close) => {
-      const out = h('pre', { class: 'report' }, 'Checking…');
-      const practice = h('button', { class: 'btn block', type: 'button' }, 'Practice run (saves nothing)');
-      const real = h('button', { class: 'btn block danger', type: 'button', hidden: true }, 'Save for real');
-      const go = async (commit) => {
-        const body = commit ? { commit: true, confirm: window.prompt('Type MOVE MY DATA to save for real.') || '' } : { commit: false };
-        if (commit && body.confirm !== 'MOVE MY DATA') return;
-        practice.disabled = true; real.disabled = true; out.textContent = 'Working… this can take a minute.';
-        try {
-          const r = await api('POST', '/platform/migration', body);
-          out.textContent = r.text; real.hidden = !(r.ok && !r.committed);
-          if (r.committed) toast('Data saved to PostgreSQL');
-        } catch (e) { out.textContent = e.message; } finally { practice.disabled = false; real.disabled = false; }
-      };
-      practice.addEventListener('click', () => go(false));
-      real.addEventListener('click', () => go(true));
-      api('GET', '/platform/migration').then((s) => { out.textContent = s.available ? 'Ready. Start with a practice run.' : 'Not set up yet: DATABASE_URL is missing, or the app already uses PostgreSQL.'; practice.hidden = !s.available; }).catch((e) => { out.textContent = e.message; });
-      return h('div', { class: 'stack' }, out, practice, real, h('button', { class: 'btn quiet block', type: 'button', onclick: close }, 'Close'));
-    });
   }
   const pageHeadPlain = (title, action) => h('div', { class: 'page-head' }, h('div', null, h('h1', null, title)), action || null);
   const planLabel = (id) => ({ free: 'Free', trial: 'Trial', basic: 'Basic', pro: 'Pro', premium: 'Premium' }[id] || id || 'Trial');
