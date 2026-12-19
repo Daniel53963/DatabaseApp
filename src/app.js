@@ -4,6 +4,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const { rateLimit } = require('express-rate-limit');
 const { AppError } = require('./errors');
+const { requestContext } = require('./requestContext');
 
 function limiter({ windowMs, limit }) {
   return rateLimit({
@@ -11,7 +12,7 @@ function limiter({ windowMs, limit }) {
     limit,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
-    handler: (_req, res) => res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' } }),
+    handler: (req, res) => res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.', requestId: req.id } }),
   });
 }
 
@@ -21,6 +22,7 @@ function createApp({ store, auth, config = {} }) {
   const allowedOrigins = config.allowedOrigins || [];
 
   app.disable('x-powered-by');
+  app.use(requestContext({ log: config.requestLog }));
   app.set('trust proxy', config.trustProxy ?? 1); // needed so rate limits see real client IPs behind a host
   // Strict content-security policy: only our own scripts and styles run, and the page may only
   // talk to this API and Firebase sign-in. Even if someone injects markup, it cannot run script.
@@ -47,7 +49,8 @@ function createApp({ store, auth, config = {} }) {
       cb(null, !origin || allowedOrigins.includes(origin));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id'],
+    exposedHeaders: ['X-Request-Id'],
     maxAge: 600,
   }));
   // Bulk import sends many rows at once, so that one route gets a larger (still limited) body size.
@@ -60,9 +63,18 @@ function createApp({ store, auth, config = {} }) {
   app.use(limiter({ windowMs: 15 * 60 * 1000, limit: rl.global ?? 600 }));
   const limiters = { register: limiter({ windowMs: 60 * 60 * 1000, limit: rl.register ?? 10 }) };
 
-  const deps = { store, auth, limiters, billing: config.billing || {}, requireVerifiedEmail: Boolean(config.requireVerifiedEmail) };
+  const deps = { store, auth, limiters, billing: config.billing || {}, requireVerifiedEmail: Boolean(config.requireVerifiedEmail), migration: config.migration || null };
   const api = express.Router();
+  // Liveness: the process is up. Readiness: it can also reach the database. Neither exposes any detail.
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  api.get('/health/ready', async (_req, res) => {
+    try {
+      await store.list('organizations', { limit: 1 });
+      res.json({ status: 'ready' });
+    } catch {
+      res.status(503).json({ status: 'unavailable' });
+    }
+  });
   api.use(require('./routes/me')(deps));
   api.use(require('./routes/organizations')(deps));
   api.use(require('./routes/roles')(deps));
@@ -74,6 +86,7 @@ function createApp({ store, auth, config = {} }) {
   api.use(require('./routes/billing')(deps));
   api.use(require('./routes/audit')(deps));
   api.use(require('./routes/platform')(deps));
+  api.use(require('./routes/migration')(deps));
   app.use('/api/v1', api);
 
   // The web app. /config.js hands the browser its (public) Firebase web key from the environment,
@@ -89,18 +102,20 @@ function createApp({ store, auth, config = {} }) {
 
   // Central error handler: expected errors keep their message, unexpected ones are hidden.
   // eslint-disable-next-line no-unused-vars
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
+    const requestId = req.id;
     if (err instanceof AppError) {
-      return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
+      return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details, requestId } });
     }
     if (err.type === 'entity.parse.failed') {
-      return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'The request body is not valid JSON.' } });
+      return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'The request body is not valid JSON.', requestId } });
     }
     if (err.type === 'entity.too.large') {
-      return res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large.' } });
+      return res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large.', requestId } });
     }
-    console.error('Unexpected error:', err.message);
-    res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong.' } });
+    // Only the message and the request id are logged, never the request itself.
+    console.error(JSON.stringify({ level: 'error', id: requestId, message: err.message }));
+    res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong.', requestId } });
   });
 
   return app;
