@@ -1,1 +1,0 @@
-DROP TABLE IF EXISTS sessions, marks, people, payruns, leave, departments_staff, employees, volunteers, grants, donors, projects, events, groups, giving, congregants, guests, bookings, rooms, suppliers, customers, sales, products, bills, doctors, appointments, patients, classes, results, registrations, courses, departments, lecturers, students CASCADE;
