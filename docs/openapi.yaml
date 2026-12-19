@@ -1,0 +1,349 @@
+openapi: 3.1.0
+info:
+  title: Datrix API
+  version: 0.8.0
+  description: Current API surface (inventory). Request and response bodies are validated by Zod schemas in src/routes. Errors use { error: { code, message, details, requestId } }.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    firebaseIdToken:
+      type: http
+      scheme: bearer
+      description: Firebase ID token. The organization is derived on the server from the verified user, never from the request.
+paths:
+  /health:
+    get:
+      summary: Liveness
+      description: 'Required permission: none'
+      responses:
+        '200': { description: Success }
+        '400': { description: Validation error }
+  /health/ready:
+    get:
+      summary: Readiness: can reach the database
+      description: 'Required permission: none'
+      responses:
+        '200': { description: Success }
+        '400': { description: Validation error }
+  /me:
+    get:
+      summary: Current user, organization, permissions, platform role
+      description: 'Required permission: signed in'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '400': { description: Validation error }
+  /organizations:
+    post:
+      summary: Create the organization (rate limited; email verification optional by setting)
+      description: 'Required permission: signed in, no organization'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /organization:
+    get:
+      summary: Read organization
+      description: 'Required permission: organization.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    patch:
+      summary: Rename organization
+      description: 'Required permission: organization.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /members:
+    get:
+      summary: List members
+      description: 'Required permission: members.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    post:
+      summary: Invite a member (sends password-setup email)
+      description: 'Required permission: members.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '402': { description: Plan limit reached }
+  /members/{uid}:
+    patch:
+      summary: Change role or active state
+      description: 'Required permission: members.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /roles:
+    get:
+      summary: List roles
+      description: 'Required permission: roles.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    post:
+      summary: Create a custom role
+      description: 'Required permission: roles.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /roles/{roleId}:
+    patch:
+      summary: Edit a custom role
+      description: 'Required permission: roles.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    delete:
+      summary: Delete a custom role
+      description: 'Required permission: roles.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /modules:
+    get:
+      summary: Module catalogue with entities
+      description: 'Required permission: modules.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /modules/{moduleId}:
+    put:
+      summary: Switch a module on or off (plan limit applies)
+      description: 'Required permission: modules.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '402': { description: Plan limit reached }
+  /records/{module}/{entity}:
+    get:
+      summary: List newest 200 records
+      description: 'Required permission: records.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    post:
+      summary: Create a record (plan limit applies)
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '402': { description: Plan limit reached }
+  /records/{module}/{entity}/{id}:
+    patch:
+      summary: Update a record
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+    delete:
+      summary: Move a record to the recycle bin
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /records/{module}/{entity}/options:
+    get:
+      summary: Pick-list values for linked fields
+      description: 'Required permission: records.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /records/{module}/{entity}/export.csv:
+    get:
+      summary: CSV export, newest 5000 (plan: export)
+      description: 'Required permission: records.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /records/{module}/{entity}/import:
+    post:
+      summary: Import up to 100 rows per call
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '402': { description: Plan limit reached }
+  /trash:
+    get:
+      summary: Recycle bin (30 days)
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /trash/{id}/restore:
+    post:
+      summary: Restore a deleted record
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /trash/{id}:
+    delete:
+      summary: Delete permanently
+      description: 'Required permission: records.write'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /reports/overview:
+    get:
+      summary: Totals, charts, sums (sample of 500 for sums)
+      description: 'Required permission: records.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /audit-logs:
+    get:
+      summary: Activity log
+      description: 'Required permission: audit.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /billing:
+    get:
+      summary: Plan, usage, catalogue
+      description: 'Required permission: organization.read'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /billing/checkout:
+    post:
+      summary: Start a Paystack payment
+      description: 'Required permission: organization.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /billing/verify:
+    post:
+      summary: Verify a payment after redirect
+      description: 'Required permission: organization.manage'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /billing/webhook:
+    post:
+      summary: Payment webhook
+      description: 'Required permission: Paystack signature'
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '400': { description: Validation error }
+  /platform/organizations:
+    get:
+      summary: List organizations with plan
+      description: 'Required permission: platform admin'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /platform/overview:
+    get:
+      summary: Owner overview
+      description: 'Required permission: platform admin'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /platform/organizations/{orgId}:
+    patch:
+      summary: Suspend or reactivate
+      description: 'Required permission: super_admin, support_admin'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
+  /platform/organizations/{orgId}/plan:
+    put:
+      summary: Set a plan by hand
+      description: 'Required permission: super_admin, billing_admin'
+      security: [{ firebaseIdToken: [] }]
+      responses:
+        '200': { description: Success }
+        '401': { description: Not signed in or bad signature }
+        '403': { description: Missing permission }
+        '400': { description: Validation error }
