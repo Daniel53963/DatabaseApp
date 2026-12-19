@@ -170,15 +170,12 @@ Not built yet: coupons, broadcast messages, system alerts, failed-payment retrie
 - docs/REPO_MAP.md (architecture, endpoint inventory), docs/openapi.yaml (endpoint inventory), docs/STAGING.md (environments and variables).
 - Tests: 90 run, 90 pass (`npm test`). In-memory store only; real Firebase, Paystack and Render are not covered.
 
-## v0.9 — Phase 3: migration tool (Firestore to PostgreSQL)
-Built and tested, not yet run on production data. See `docs/DB_DESIGN.md`.
-- `npm run test:pg` runs the migrator against a real PostgreSQL (needs `embedded-postgres`, non-root user).
-- `node scripts/migrate-firestore-to-pg.js` = dry run; add `--commit` to save (only if all counts match).
+## v0.12 — Staying on Firebase
+Decision (19 Dec 2026, owner): Datrix keeps Firebase (Firestore + Auth) as its database for the whole project. The PostgreSQL work from v0.9–v0.11 was removed from the project; a copy is kept in `datrix-postgres-archive.zip` outside the repo in case it is ever wanted again.
 
-## v0.10 — Phase 3b: PostgreSQL store
-`STORE=postgres` + `DATABASE_URL` makes the API use PostgreSQL (default stays Firestore). `scripts/pg-dev-server.js` + `DATRIX_TEST_PG=… DATRIX_TEST_PG_ADMIN=… npm test` runs the whole suite on PostgreSQL. `npm run test:pg` runs the PostgreSQL-only tests. See `docs/DB_DESIGN.md`.
-
-## v0.11 — Phase 3c: database setup and the "Move data" screen
-- With `DATABASE_URL` set, the server installs the database tables itself on start (`src/db/migrator.js`, safe to repeat).
-- While the app is still on Firestore, a platform **super_admin** sees *Data → Move data to PostgreSQL* in the Platform console: a practice run (saves nothing) and "Save for real" (needs the words MOVE MY DATA, and only saves if every count matches).
-- Afterwards set `STORE=postgres` in Render to switch. Remove it to go back to Firestore (the old data is untouched).
+## v0.13 — Phase 4: lists, search, links, import
+- **Lists load a page at a time.** `GET /records/:module/:type?limit=1..100&cursor=…&q=…` returns `{records, nextCursor, truncated?}`; the app shows 50 and a *Show more* button. No `limit` = old behaviour (newest 200).
+- **Search** looks through the newest 2,000 records of the type (all fields, every word must match). If that is not enough it says so and offers *Search older records*.
+- **Links remember the record id** (`<field>Id`) next to the name. Two records with the same name are shown apart in the picker (with a hint such as "added 2026-12-19"); a link by name that matches two records is refused, never guessed. Renaming a record updates the records linked to it (up to 400 at once). Old links that only have a name follow a rename only when that name belonged to exactly one record.
+- **Import shows where each column goes** (best guess, editable), a preview of the first rows and what is still missing, before anything is added. Imported rows get distinct creation times so paging cannot skip them.
+- Tests: 103 (13 new in `tests/records-phase4.test.js`); `e2e/phase4.js` checks it on a phone-size screen.
