@@ -1,4 +1,5 @@
 const test = require('node:test');
+const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`; // valid UUID record id
 const assert = require('node:assert');
 const { setup } = require('./helpers');
 
@@ -82,7 +83,7 @@ test('import respects roles, size and plan limits', async () => {
   const tooMany = await t.as('e1').post(`/records/${M}/departments/import`, { rows: Array.from({ length: 101 }, (_, i) => ({ name: `D${i}` })) });
   assert.equal(tooMany.status, 400);
   const coll = `organizations/${orgId}/rec_${M}_departments`;
-  for (let i = 0; i < 199; i += 1) await t.store.set(`${coll}/r${i}`, { name: `D${i}`, createdAt: new Date().toISOString() });
+  for (let i = 0; i < 199; i += 1) await t.store.set(`${coll}/${uid(i)}`, { name: `D${i}`, createdAt: new Date().toISOString() });
   const res = await t.as('e1').post(`/records/${M}/departments/import`, { rows: [{ name: 'One' }, { name: 'Two' }] });
   assert.equal(res.body.created, 1);
   assert.match(res.body.errors[0].message, /limit/i);

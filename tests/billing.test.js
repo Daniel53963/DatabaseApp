@@ -1,4 +1,5 @@
 const test = require('node:test');
+const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`; // valid UUID record id
 const assert = require('node:assert');
 const crypto = require('node:crypto');
 const { setup } = require('./helpers');
@@ -67,7 +68,7 @@ test('record quota blocks the 201st record on Free', async () => {
   await t.store.update(`organizations/${orgId}`, { plan: { id: 'free', expiresAt: null } });
   await t.as('d1').put('/modules/students_and_classes', { enabled: true });
   const coll = `organizations/${orgId}/rec_students_and_classes_departments`;
-  for (let i = 0; i < 200; i += 1) await t.store.set(`${coll}/r${i}`, { name: `D${i}`, createdAt: new Date().toISOString() });
+  for (let i = 0; i < 200; i += 1) await t.store.set(`${coll}/${uid(i)}`, { name: `D${i}`, createdAt: new Date().toISOString() });
   const res = await t.as('d1').post('/records/students_and_classes/departments', { name: 'One too many' });
   assert.equal(res.status, 402);
 });

@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`; // valid UUID record id
 const assert = require('node:assert/strict');
 const { setup } = require('./helpers');
 
@@ -104,8 +105,8 @@ test('reports show how many records are new this week', async () => {
   const orgId = await t.makeOrg('w1');
   await t.as('w1').put('/modules/students_and_classes', { enabled: true });
   const coll = `organizations/${orgId}/rec_students_and_classes_departments`;
-  await t.store.set(`${coll}/old`, { name: 'Old', createdAt: new Date(Date.now() - 30 * 86400000).toISOString() });
-  await t.store.set(`${coll}/new`, { name: 'New', createdAt: new Date().toISOString() });
+  await t.store.set(`${coll}/${uid(1)}`, { name: 'Old', createdAt: new Date(Date.now() - 30 * 86400000).toISOString() });
+  await t.store.set(`${coll}/${uid(2)}`, { name: 'New', createdAt: new Date().toISOString() });
   const rep = await t.as('w1').get('/reports/overview');
   const dep = rep.body.modules[0].entities.find((e) => e.id === 'departments');
   assert.equal(dep.total, 2);
