@@ -63,7 +63,7 @@ function createApp({ store, auth, config = {} }) {
   app.use(limiter({ windowMs: 15 * 60 * 1000, limit: rl.global ?? 600 }));
   const limiters = { register: limiter({ windowMs: 60 * 60 * 1000, limit: rl.register ?? 10 }) };
 
-  const deps = { store, auth, limiters, billing: config.billing || {}, requireVerifiedEmail: Boolean(config.requireVerifiedEmail), migration: config.migration || null };
+  const deps = { store, auth, limiters, billing: config.billing || {}, requireVerifiedEmail: Boolean(config.requireVerifiedEmail) };
   const api = express.Router();
   // Liveness: the process is up. Readiness: it can also reach the database. Neither exposes any detail.
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
@@ -86,7 +86,6 @@ function createApp({ store, auth, config = {} }) {
   api.use(require('./routes/billing')(deps));
   api.use(require('./routes/audit')(deps));
   api.use(require('./routes/platform')(deps));
-  api.use(require('./routes/migration')(deps));
   app.use('/api/v1', api);
 
   // The web app. /config.js hands the browser its (public) Firebase web key from the environment,
