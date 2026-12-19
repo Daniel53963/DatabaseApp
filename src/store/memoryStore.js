@@ -64,7 +64,10 @@ class MemoryStore {
     for (const [field, op, value] of where) {
       if (op === '==') rows = rows.filter((r) => r[field] === value);
       else if (op === '>=') rows = rows.filter((r) => r[field] >= value);
-      else throw new Error('Only == and >= filters are supported.');
+      else if (op === '<') rows = rows.filter((r) => r[field] < value);
+      else if (op === '>') rows = rows.filter((r) => r[field] > value);
+      else if (op === '<=') rows = rows.filter((r) => r[field] <= value);
+      else throw new Error('Only ==, >=, <, > and <= filters are supported.');
     }
     if (orderBy) {
       const [field, dir = 'asc'] = orderBy;
