@@ -8,7 +8,8 @@ const { TestAuth } = require('../src/auth/testAuth');
 
 (async () => {
   const auth = new TestAuth();
-  const app = createApp({ store: new MemoryStore(), auth, config: { webApiKey: 'fake-key', rateLimits: { global: 100000, register: 1000 } } });
+  const store = new MemoryStore();
+  const app = createApp({ store, auth, config: { webApiKey: 'fake-key', rateLimits: { global: 100000, register: 1000 } } });
   const api = request(app);
   const token = 'test:boss:boss@example.com';
   const as = (m, p, b) => api[m](`/api/v1${p}`).set('Authorization', `Bearer ${token}`).send(b);
@@ -27,6 +28,17 @@ const { TestAuth } = require('../src/auth/testAuth');
   for (const s of ['Present', 'Present', 'Absent', 'Late', 'Present']) await as('post', '/records/attendance/marks', { personName: 'Student 1', date: '2027-02-01', status: s });
   await as('post', '/records/staff_and_payroll/payruns', { period: 'January 2027', total: 1250000, status: 'Paid' });
 
+  // owner dashboard data
+  await store.set('platformAdmins/boss', { role: 'super_admin' });
+  const types = ['shop', 'hospital', 'church', 'school', 'hotel', 'shop'];
+  const plans = ['pro', 'basic', 'premium', 'free', 'pro', 'basic'];
+  for (let i = 0; i < 6; i++) {
+    const r = await api.post('/api/v1/organizations').set('Authorization', `Bearer test:u${i}:u${i}@x.com`).send({ name: `Customer ${i + 1}`, type: types[i], adminName: 'Admin' });
+    const id = r.body.organization.id;
+    const now = Date.now();
+    await store.update(`organizations/${id}`, { createdAt: new Date(now - i * 25 * 86400000).toISOString(), plan: plans[i] === 'free' ? { id: 'free', expiresAt: null } : { id: plans[i], expiresAt: new Date(now + (i + 2) * 86400000).toISOString() } });
+    if (plans[i] !== 'free') await store.set(`paymentIntents/p${i}`, { orgId: id, planId: plans[i], amountKobo: { basic: 500000, pro: 1500000, premium: 4000000 }[plans[i]], status: 'paid', paidAt: new Date(now - i * 20 * 86400000).toISOString() });
+  }
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch();
@@ -84,6 +96,17 @@ const { TestAuth } = require('../src/auth/testAuth');
     await page.goto(base + '/#/more');
     await page.click('button:has-text("Recycle bin")');
     await page.waitForSelector('.panel :text("bin is empty")');
+    await page.goto(base + '/#/more');
+    await page.reload(); // clears any open sheet
+    await page.click('button:has-text("Platform console")');
+    await page.waitForSelector('.item:has-text("Customer 3")');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `shots/d-${name}-platform.png`, fullPage: true });
+    assert.ok((await page.textContent('main')).includes('Control room'));
+    await page.click('.item:has-text("Move data to PostgreSQL")');
+    await page.waitForSelector('.report:has-text("Not set up yet")');
+    await page.screenshot({ path: `shots/d-${name}-migration.png` });
+    await page.reload();
     await ctx.close();
   };
   await run('laptop', { width: 1366, height: 800 });
