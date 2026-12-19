@@ -22,7 +22,7 @@ This repository holds everything: the secure API (`src/`), the phone-first web a
 | Platform console | Datrix staff can see organization names and status and suspend or reactivate an organization |
 | Platform admins | Stored in a separate collection with their own roles; can list and suspend organizations but cannot see members or records |
 
-**Test status:** 65 automated API tests pass (`npm test`), plus two browser tests: `node e2e/run.js` (phone size, the whole app against the real API) and `node e2e/desktop.js` (laptop and phone layouts with seeded data and charts). Tests use an in-memory database and a mocked Firebase sign-in, so they prove our logic. The real-Firebase path has been exercised by hand (sign-up, organization creation) but not by automated tests.
+**Test status:** 90 automated API tests pass (`npm test`), plus two browser tests: `node e2e/run.js` (phone size, the whole app against the real API) and `node e2e/desktop.js` (laptop and phone layouts with seeded data and charts). Tests use an in-memory database and a mocked Firebase sign-in, so they prove our logic. The real-Firebase path has been exercised by hand (sign-up, organization creation) but not by automated tests.
 
 ## Security design
 
@@ -162,3 +162,23 @@ Welcome message with a one-line summary, big coloured module tiles with counts, 
 
 `GET /platform/overview` (any platform role) returns customer counts, paying/trial/free/lapsed, expected monthly income (sum of active paid plan prices), average per paying, income collected (from paid `paymentIntents`), sign-ups and income by month, plan and type breakdowns, and recent staff actions. The Platform console shows it, plus per-organization search, plan and a manage sheet (set plan by hand, suspend/reactivate). Platform staff see names, plans and totals only.
 Not built yet: coupons, broadcast messages, system alerts, failed-payment retries.
+
+## v0.8 (Phase 1: stabilise)
+
+- Request ids on every response (`X-Request-Id`) and in every error (`error.requestId`); one JSON log line per request with no query string, token or body.
+- `GET /api/v1/health/ready` checks the database. `node scripts/smoke.js <url>` checks a running server (10 checks).
+- docs/REPO_MAP.md (architecture, endpoint inventory), docs/openapi.yaml (endpoint inventory), docs/STAGING.md (environments and variables).
+- Tests: 90 run, 90 pass (`npm test`). In-memory store only; real Firebase, Paystack and Render are not covered.
+
+## v0.9 — Phase 3: migration tool (Firestore to PostgreSQL)
+Built and tested, not yet run on production data. See `docs/DB_DESIGN.md`.
+- `npm run test:pg` runs the migrator against a real PostgreSQL (needs `embedded-postgres`, non-root user).
+- `node scripts/migrate-firestore-to-pg.js` = dry run; add `--commit` to save (only if all counts match).
+
+## v0.10 — Phase 3b: PostgreSQL store
+`STORE=postgres` + `DATABASE_URL` makes the API use PostgreSQL (default stays Firestore). `scripts/pg-dev-server.js` + `DATRIX_TEST_PG=… DATRIX_TEST_PG_ADMIN=… npm test` runs the whole suite on PostgreSQL. `npm run test:pg` runs the PostgreSQL-only tests. See `docs/DB_DESIGN.md`.
+
+## v0.11 — Phase 3c: database setup and the "Move data" screen
+- With `DATABASE_URL` set, the server installs the database tables itself on start (`src/db/migrator.js`, safe to repeat).
+- While the app is still on Firestore, a platform **super_admin** sees *Data → Move data to PostgreSQL* in the Platform console: a practice run (saves nothing) and "Save for real" (needs the words MOVE MY DATA, and only saves if every count matches).
+- Afterwards set `STORE=postgres` in Render to switch. Remove it to go back to Firestore (the old data is untouched).
